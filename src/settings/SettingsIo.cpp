@@ -178,7 +178,12 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
     if (in["vibration"].is<JsonObject>()) tmp->vibration.fromJson(in["vibration"]);
     if (in["stm"].is<JsonObject>())       tmp->stm.fromJson(in["stm"]);
 
-    tmp->LCDbrightness = (uint8_t)jsonInt(in["LCDbrightness"], tmp->LCDbrightness, 0, 100);
+    // The panel floor, not 0: a backup written by an older core (or by hand) used to be
+    // able to put a value into RAM that the loader itself refuses to load -- the two
+    // clamps disagreed (loader 5..100, import 0..100) -- and that value reaches the
+    // backlight straight through the import, which applies brightness live.
+    tmp->LCDbrightness = (uint8_t)jsonInt(in["LCDbrightness"], tmp->LCDbrightness,
+                                          (int)kLcdBrightnessMinPct, (int)kLcdBrightnessMaxPct);
     tmp->themeColorIndex = (uint8_t)jsonInt(in["themeColorIndex"], tmp->themeColorIndex, 0, 255);
     tmp->perfStatsFlags = (uint8_t)jsonInt(in["perfStatsFlags"], tmp->perfStatsFlags, 0, 7);
     tmp->RGBbrightness = (uint8_t)jsonInt(in["RGBbrightness"], tmp->RGBbrightness, 0, 100);
