@@ -71,6 +71,8 @@ public:
 
     // --- Erase ---
     virtual void clearAll(uint8_t startNote, uint8_t endNote) = 0;
+    /// Empties one sequence. An index the engine does not have clears
+    /// nothing; it is never a way to say "all" (that is clearAll()).
     virtual void clearSeq(uint8_t seqIdx, uint8_t endNote) = 0;
 
     // --- Scenes (optional) ---

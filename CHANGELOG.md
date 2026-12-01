@@ -6,6 +6,19 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.48.1 — 2026-12-01
+
+### Fixed
+
+- `SequencerController::eraseSeq(idx)` empties the scene asked for, whichever
+  of the engine's scenes it is. It compared the index with
+  `SequencerLimits::MAX_SEQ_INDEX` (3, the controller's own four-slot
+  bookkeeping) and sent anything above it to `clearAll()`, so the Sequencer's
+  CLEAR on scene 5, 6, 7 or 8 of a `PatternSequencer` (8 scene slots) emptied
+  every scene of the kit. Now only a negative index (the default argument)
+  means "all"; an index the engine has no scene for clears nothing.
+  `tests/test_SequencerErase.cpp`.
+
 ## 2.48.0 — 2026-11-25
 
 ### Added
