@@ -193,6 +193,11 @@ uint8_t SongEngine::Impl::countInBeatsLeft() const {
 
 bool SongEngine::Impl::playWithTake(uint32_t fromBar, SyncTake take) {
     if (!ensureWorker() || !yieldFreeze()) return false;   // a bounce owns the transport
+    /* The timeline again, after live or song mode. */
+    if (seqMode_.exchange(kSeqOff) != kSeqOff) {
+        std::lock_guard<std::recursive_mutex> l(songMutex_);
+        rebuild();
+    }
     /* A seq track's length is its scene's, which the seq view changes
      * without a commit: taken again from a stop, not from the last one. */
     if (!playing()) {
@@ -225,7 +230,15 @@ bool SongEngine::Impl::playing() const {
 
 double SongEngine::Impl::positionBars() const {
     const uint32_t spb = spBar_.load();
-    return spb ? (double)pos_.load() / spb : 0.0;
+    if (!spb) return 0.0;
+    const uint32_t pos = pos_.load();
+    if (seqMode_.load() != kSeqOff) {
+        /* Where on the timeline that is: Arrange's playhead over a sequence. */
+        std::lock_guard<std::mutex> pl(planMutex_);
+        for (const PlanStep& st : plan_)
+            if (pos >= st.dst && pos < st.dst + st.len) return st.slot < 0 ? 0.0 : (double)(st.src + (pos - st.dst)) / spb;
+    }
+    return (double)pos / spb;
 }
 
 /// Stop playback, cancel any bounce and give both rings back, before the
@@ -650,8 +663,15 @@ void SongEngine::Impl::rebuild() {
         elementSig_ = std::move(sig);
         relinkReq_.store(true);
     }
-    Arrangement a = flatten(song_);
-    a.context = contextSegments();
+    Arrangement a;
+    if (seqMode_.load() != kSeqOff) {
+        /* Live or song mode: the sequences in the order the plan plays them. */
+        std::lock_guard<std::mutex> pl(planMutex_);
+        a = planArrangement(song_.samplesPerBar(sampleRate_));
+    } else {
+        a = flatten(song_);
+        a.context = contextSegments();
+    }
     ctxApart_.store(contextApart());
     bool switched = false, moved = false;
     uint32_t ring = 0;
@@ -1068,6 +1088,8 @@ void SongEngine::Impl::endPlayback() {
 /// track's notes change over to its freeze or back (pushSeqMap()): what the
 /// ring holds of that is timed against the ring as it was.
 void SongEngine::Impl::remixRing() {
+    const uint32_t at = remixAt_.exchange(UINT32_MAX);
+    if (at != UINT32_MAX) remixFrom(at);
     if (liveOn_.load() || play_.load() != Play::Running || seq_.songMapLaterIn()) return;
     if (p.nowUs() < remixAtUs_.load(std::memory_order_relaxed)) return;   // a fader still moving
     remixReq_.store(false, std::memory_order_relaxed);
@@ -1084,6 +1106,24 @@ void SongEngine::Impl::remixRing() {
         markN_ = i;
         ++remixes_;
         meterReset(m.head);   // the hops mixed again only raise a peak: a muted track kept its old one
+        return;
+    }
+}
+
+void SongEngine::Impl::remixFrom(uint32_t at) {
+    if (liveOn_.load() || play_.load() == Play::Idle || writePos_ <= at) return;
+    /* What RT may still take before the worker has mixed the chunk again. */
+    const uint32_t safe = ring_.tail.load(std::memory_order_acquire) + sampleRate_ / 50;
+    const uint32_t first = markN_ > kChunkMarks ? markN_ - kChunkMarks : 0;
+    for (uint32_t i = markN_; i-- > first;) {
+        const ChunkMark& m = marks_[i % kChunkMarks];
+        if (m.wp > at) continue;
+        if ((int32_t)(m.head - safe) < 0) return;      // too late: RT is there
+        ring_.head.store(m.head, std::memory_order_release);
+        writePos_ = m.wp;
+        markN_ = i;
+        ++remixes_;
+        meterReset(m.head);
         return;
     }
 }

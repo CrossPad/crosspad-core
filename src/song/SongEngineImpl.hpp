@@ -699,7 +699,57 @@ struct SongEngine::Impl {
     void liveQuant(uint8_t bars) { liveQuant_.store(bars ? bars : 1); }
     bool liveStop(uint8_t track);
     bool liveState(ISongEngine::LiveState& out);
+    bool seqLaunch(uint8_t slot);
+    void seqCancel();
+    bool seqPlaySong(int entry, int slotIfEmpty);
+    bool seqState(ISongEngine::SeqState& out);
+    /// Worker: a launch, a cancel or a song start asked for.
+    bool seqRequested() const {
+        return seqLaunchReq_.load() >= 0 || seqCancelReq_.load() || seqSongReq_.load() != kNoSongReq;
+    }
+    void seqWork();
+    /// Worker, while the song streams: keep a live plan ahead of the ring.
+    void seqKeepAhead();
 private:
+    // ── Sequences: what live and song mode play (SongEngineSeqs.cpp) ─────
+    /// A stretch of playback: from play frame @c dst, @c len frames of
+    /// sequence @c slot from @c phase frames into it -- its bars wherever
+    /// the sequence lies on the timeline when the song is flattened, so an
+    /// edit that moves it moves what plays. @c slot -1 is silence (a song
+    /// entry of a sequence cleared since).
+    struct PlanStep {
+        uint32_t dst = 0, len = 0, phase = 0;
+        uint32_t full = 0;  ///< a whole pass of the sequence, frames: what @c phase counts into
+        uint32_t src = 0;   ///< the timeline frame @c dst plays, as the last flatten found it
+        int8_t   slot = -1;
+        int16_t  entry = -1;
+        uint16_t pass = 0;
+    };
+    enum SeqMode : uint8_t { kSeqOff = 0, kSeqLive = 1, kSeqSong = 2 };
+    static constexpr int      kNoSongReq = INT32_MIN;
+    static constexpr uint32_t kLaunchLeadMs = 60;     ///< a launch's line at the soonest: RT, a chunk and the card
+    static constexpr uint32_t kPlanAheadMs = 4000;    ///< a live plan reaches this far past what plays
+    std::atomic<uint8_t>  seqMode_{kSeqOff};
+    mutable std::mutex    planMutex_;                 ///< plan_ and the rest below; after songMutex_
+    std::vector<PlanStep> plan_, prevPlan_;
+    uint32_t              planSpb_ = 0;
+    int8_t                queued_ = -1;
+    uint32_t              queuedAt_ = 0;
+    std::atomic<int>      seqLaunchReq_{-1};
+    std::atomic<bool>     seqCancelReq_{false};
+    std::atomic<int>      seqSongReq_{kNoSongReq};
+    std::atomic<int>      seqSongFallback_{-1};
+    /// A ring mixed ahead of a change at this play frame is mixed again from
+    /// there (remixRing()); UINT32_MAX none.
+    std::atomic<uint32_t> remixAt_{UINT32_MAX};
+    /// The song flattened through plan_: what live and song mode play.
+    /// songMutex_ and planMutex_ held.
+    Arrangement planArrangement(uint32_t spb);
+    /// Live: passes after the last step as its THEN says, to @p until.
+    /// planMutex_ held.
+    void planExtend(uint32_t until);
+    uint32_t planEnd() const { return plan_.empty() ? 0 : plan_.back().dst + plan_.back().len; }
+
     /* Only playback is a standing job; a bounce is a request of its own, so a
      * stop or a play arriving beside it can never overwrite it. */
     enum class Job : uint8_t { None, Play };
@@ -1203,6 +1253,9 @@ private:
     uint32_t    markN_ = 0;
     std::atomic<bool> remixReq_{false};
     void remixRing();
+    /// Mix the ring again from play frame @p at on, if it is mixed past it
+    /// and RT has not come that far: a launch landing on its line.
+    void remixFrom(uint32_t at);
     static constexpr uint32_t kRemixLeadMs = 300;
     static constexpr int64_t  kRemixRestUs = 250000;    // a fader's drag at rest this long
     std::atomic<int64_t> remixAtUs_{0};
