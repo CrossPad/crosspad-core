@@ -170,6 +170,10 @@ void SongEngine::Impl::worker() {
             startLive();
             continue;
         }
+        if (seqRequested()) {
+            seqWork();
+            continue;
+        }
         if (playReq_.exchange(false)) {
             startPlayback(playFrom_.load());
             /* A take armed for this playback is its; one that never
@@ -246,6 +250,7 @@ void SongEngine::Impl::worker() {
         if (streamingNow()) {
             workerAt_.store(AtTake, std::memory_order_relaxed);
             serviceTake();
+            seqKeepAhead();
             workerAt_.store(AtFill, std::memory_order_relaxed);
             const int64_t t0 = p.nowUs();
             fillRings();
@@ -268,6 +273,7 @@ void SongEngine::Impl::worker() {
 bool SongEngine::Impl::requestTaken(bool streaming) const {
     const uint8_t held = streaming ? kListsAfterStop : 0;
     return quit_.load() || releaseReq_.load() || stopReq_.load() || playReq_.load() || openReq_.load() ||
+           seqRequested() ||
            editReq_.load() != 0 || (listReq_.load() & (uint8_t)~held) != 0 || bounceReq_.load() ||
            (!streaming && saveReq_.load() && p.nowUs() >= saveAtUs_.load());
 }
@@ -302,6 +308,10 @@ bool SongEngine::liveLaunch(uint8_t track, const std::string& file, uint16_t bar
 bool SongEngine::liveStop(uint8_t track) { return impl_->liveStop(track); }
 void SongEngine::liveQuant(uint8_t bars) { impl_->liveQuant(bars); }
 bool SongEngine::liveState(LiveState& out) { return impl_->liveState(out); }
+bool SongEngine::seqLaunch(uint8_t slot) { return impl_->seqLaunch(slot); }
+void SongEngine::seqCancel() { impl_->seqCancel(); }
+bool SongEngine::seqPlaySong(int entry, int slotIfEmpty) { return impl_->seqPlaySong(entry, slotIfEmpty); }
+bool SongEngine::seqState(SeqState& out) { return impl_->seqState(out); }
 bool SongEngine::requestProjects() { return impl_->requestProjects(); }
 std::vector<std::string> SongEngine::projects() { return impl_->projects(); }
 bool SongEngine::requestOpen(const std::string& name) { return impl_->requestOpen(name); }
