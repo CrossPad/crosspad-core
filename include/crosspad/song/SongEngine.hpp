@@ -121,6 +121,10 @@ public:
     bool liveStop(uint8_t track) override;
     void liveQuant(uint8_t bars) override;
     bool liveState(LiveState& out) override;
+    bool seqLaunch(uint8_t slot) override;
+    void seqCancel() override;
+    bool seqPlaySong(int entry, int slotIfEmpty) override;
+    bool seqState(SeqState& out) override;
     BounceStatus bounceStatus() override;
     void cancelBounce() override;
     bool play(uint32_t fromBar) override;
