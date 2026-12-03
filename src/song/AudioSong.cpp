@@ -191,6 +191,8 @@ void AudioSong::removeClipSet(int index)
     else if (currentSet >= sets.size()) currentSet = (uint8_t)(sets.size() - 1);
 }
 
+static void load_seqs(AudioSong& song, JsonVariantConst qs, JsonVariantConst os);
+
 SongLoad AudioSong::load(const std::string& projectDir, const char* file)
 {
     dir = projectDir;
@@ -209,6 +211,9 @@ SongLoad AudioSong::load(const std::string& projectDir, const char* file)
     for (auto& t : tracks) t = SongTrack{};
     sets.clear();
     currentSet = 0;
+    for (auto& q : seqs) q = SongSeq{};
+    order.clear();
+    seqLastBars = 8;
 
     /* song.json, else what save() leaves when it is cut short: the new file
      * complete beside it (.tmp), or only the old one moved aside (.bak). */
@@ -407,7 +412,40 @@ SongLoad AudioSong::load(const std::string& projectDir, const char* file)
     }
     currentSet = doc["set"] | 0u;
     if (currentSet >= sets.size()) currentSet = 0;
+    load_seqs(*this, doc["seqs"], doc["order"]);
+    seqLastBars = (uint16_t)std::max(1u, std::min<unsigned>(doc["seq_bars"] | 8u, SongSeq::kMaxBars));
+    /* A song from before sequences: the whole of it is one. */
+    if (doc["seqs"].isNull()) seqAdoptWhole(playEnd());
     return SongLoad::Loaded;
+}
+
+/// song.json's "seqs" and "order" into @p song, what is wrong in them dropped.
+static void load_seqs(AudioSong& song, JsonVariantConst qs, JsonVariantConst os)
+{
+    auto& seqs = song.seqs;
+    auto& order = song.order;
+    constexpr int kSeqSlots = AudioSong::kSeqSlots;
+    constexpr int kMaxEntries = AudioSong::kMaxEntries;
+    for (JsonObjectConst o : qs.as<JsonArrayConst>()) {
+        const int i = o["slot"] | -1;
+        if (i < 0 || i >= kSeqSlots) continue;
+        SongSeq q;
+        q.name = (const char*)(o["name"] | "");
+        if (q.name.size() > SongSeq::kNameMax) q.name.resize(SongSeq::kNameMax);
+        q.start = o["start"] | 0u;
+        q.bars = (uint16_t)std::min<unsigned>(o["bars"] | 0u, UINT16_MAX);
+        q.colour = (uint8_t)((o["colour"] | 0u) % SongSeq::kColours);
+        q.launch = (SeqLaunch)std::min<unsigned>(o["launch"] | (unsigned)SeqLaunch::Bar, (unsigned)SeqLaunch::End);
+        q.then = (SeqThen)std::min<unsigned>(o["then"] | 0u, (unsigned)SeqThen::Stop);
+        q.cleared = q.bars ? 0 : (uint16_t)std::min<unsigned>(o["cleared"] | 0u, UINT16_MAX);
+        seqs[i] = q;
+    }
+    for (JsonArrayConst a : os.as<JsonArrayConst>()) {
+        if ((int)order.size() >= kMaxEntries) break;
+        const unsigned seq = a[0] | 0xFFu, rep = a[1] | 1u;
+        if (seq >= (unsigned)kSeqSlots) continue;
+        order.push_back(SongEntry{(uint8_t)seq, (uint8_t)std::max(1u, std::min<unsigned>(rep, SongEntry::kMaxRepeat))});
+    }
 }
 
 bool is_clip_file_name(const std::string& name)
@@ -569,6 +607,30 @@ bool AudioSong::save() const
             }
         }
         doc["set"] = currentSet;
+    }
+
+    if (hasSeqs() || !order.empty()) {
+        JsonArray qs = doc["seqs"].to<JsonArray>();
+        for (int i = 0; i < kSeqSlots; ++i) {
+            const SongSeq& q = seqs[i];
+            if (!q.used() && !q.cleared) continue;
+            JsonObject o = qs.add<JsonObject>();
+            o["slot"] = i;
+            o["name"] = q.name;
+            o["start"] = q.start;
+            o["bars"] = q.bars;
+            o["colour"] = q.colour;
+            o["launch"] = (uint8_t)q.launch;
+            o["then"] = (uint8_t)q.then;
+            if (q.cleared) o["cleared"] = q.cleared;
+        }
+        JsonArray os = doc["order"].to<JsonArray>();
+        for (const auto& e : order) {
+            JsonArray a = os.add<JsonArray>();
+            a.add(e.seq);
+            a.add(e.repeat);
+        }
+        doc["seq_bars"] = seqLastBars;
     }
 
     const std::string path = dir + "/" + fileName();
@@ -883,11 +945,14 @@ int AudioSong::cutClip(int track, uint32_t bar, uint32_t spBar)
 void AudioSong::insertBars(uint32_t at, uint32_t by, uint32_t spBar)
 {
     if (!by) return;
-    for (int t = 0; t < kTracks; ++t) {
-        cutClip(t, at, spBar);
-        for (auto& c : tracks[t].clips) if (c.bar >= at) c.bar += by;
+    /* Bars put into a sequence make it longer; the ones after it move. */
+    const int grow = seqAt(at);
+    const uint32_t growStart = grow >= 0 ? seqs[grow].start : 0;
+    shiftFrom(at, by, spBar);
+    if (grow >= 0) {
+        seqs[grow].start = growStart;
+        seqs[grow].bars = (uint16_t)std::min<uint32_t>(seqs[grow].bars + by, UINT16_MAX);
     }
-    if (length && length > at) length += by;
 }
 
 void AudioSong::deleteBars(uint32_t from, uint32_t to, uint32_t spBar)
@@ -899,6 +964,7 @@ void AudioSong::deleteBars(uint32_t from, uint32_t to, uint32_t spBar)
         for (auto& c : tracks[t].clips) if (c.bar >= to) c.bar -= by;
     if (length > to) length -= by;
     else if (length > from) length = from;
+    pullSeqs(from, to);
     auto pull = [&](uint32_t b) { return b >= to ? b - by : (b > from ? from : b); };
     if (hasRegion()) {
         loopStart = pull(loopStart);
