@@ -6,6 +6,16 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.49.0 — 2026-12-02
+
+### Added
+
+- `EncoderAccel` (`CrosspadSettings::encoderAccel`, NVS `cfg_display/enc_accel`,
+  `encoderAccel` in the settings JSON): where a fast turn of the navigation
+  encoder steps further than one unit a detent -- `Off`, `Edit` (only while a
+  value is being edited; the default) or `Everywhere` (the focus walk too).
+  The rule itself is crosspad-gui's.
+
 ## 2.48.0 — 2026-11-25
 
 ### Added

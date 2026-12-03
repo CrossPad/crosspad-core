@@ -37,6 +37,12 @@ enum class LauncherStyle : uint8_t { Grid, List, Pads };
 /// platform maps each level to its controller's threshold.
 enum class TouchSensitivity : uint8_t { Low, Medium, High };
 
+/// Where a fast turn of the navigation encoder steps further than one unit a
+/// detent: never, only while a value is being edited, or also while the focus
+/// is walked. A control that steps its own way (a FINE or FAST of its own)
+/// is never sped up, whatever this says.
+enum class EncoderAccel : uint8_t { Off, Edit, Everywhere };
+
 class CrosspadSettings {
 public:
     static CrosspadSettings* getInstance() {
@@ -70,6 +76,7 @@ public:
     bool quickSettingsEnabled; // status-bar drawer (header dropdown + arrow) enabled
     LauncherStyle launcherStyle;
     TouchSensitivity touchSensitivity;
+    EncoderAccel encoderAccel;
     bool AudioEngineEnabled;
     /// Preferred USB device profile applied at boot: true = USB Audio (UAC2),
     /// false = CDC+MIDI. Switching re-enumerates the device. Audio is the
@@ -119,6 +126,7 @@ private:
         quickSettingsEnabled = true;
         launcherStyle = LauncherStyle::Pads;
         touchSensitivity = TouchSensitivity::Low;
+        encoderAccel = EncoderAccel::Edit;
         AudioEngineEnabled = true;
         usbAudioEnabled = true;    // UAC2 by default; console/OTA need the CDC profile
         usbSerialGuard = true;     // a host must be allowed on the device before it gets CDC

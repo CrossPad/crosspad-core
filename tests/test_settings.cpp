@@ -141,6 +141,29 @@ TEST_CASE("CrosspadSettings: touch sensitivity round-trips, defaults to low, cla
     settings->touchSensitivity = TouchSensitivity::Low;
 }
 
+TEST_CASE("CrosspadSettings: encoder speed-up round-trips, defaults to editing, clamps", "[settings]") {
+    auto* settings = CrosspadSettings::getInstance();
+
+    test::MemoryKVStore empty;
+    empty.init();
+    settings->encoderAccel = EncoderAccel::Everywhere;
+    settings->loadFrom(empty);
+    REQUIRE(settings->encoderAccel == EncoderAccel::Edit);
+
+    test::MemoryKVStore store;
+    store.init();
+    settings->encoderAccel = EncoderAccel::Off;
+    settings->saveTo(store);
+    settings->encoderAccel = EncoderAccel::Everywhere;
+    settings->loadFrom(store);
+    REQUIRE(settings->encoderAccel == EncoderAccel::Off);
+
+    store.saveU8("cfg_display", "enc_accel", 9);
+    settings->loadFrom(store);
+    REQUIRE(settings->encoderAccel == EncoderAccel::Everywhere);
+    settings->encoderAccel = EncoderAccel::Edit;
+}
+
 TEST_CASE("CrosspadSettings: enableRemote persists in NVS, missing key means on", "[settings][remote]") {
     auto* settings = CrosspadSettings::getInstance();
 

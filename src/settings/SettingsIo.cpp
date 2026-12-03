@@ -135,6 +135,7 @@ SettingsIoResult settingsExportAll(const CrosspadSettings& s, const char* path) 
     out["quickSettingsEnabled"] = s.quickSettingsEnabled;
     out["launcherStyle"] = (uint8_t)s.launcherStyle;
     out["touchSensitivity"] = (uint8_t)s.touchSensitivity;
+    out["encoderAccel"] = (uint8_t)s.encoderAccel;
     out["AudioEngineEnabled"] = s.AudioEngineEnabled;
     out["usbAudioEnabled"] = s.usbAudioEnabled;
     out["usbSerialGuard"] = s.usbSerialGuard;
@@ -187,6 +188,8 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
                                                 (int)LauncherStyle::Grid, (int)LauncherStyle::Pads);
     tmp->touchSensitivity = (TouchSensitivity)jsonInt(in["touchSensitivity"], (int)tmp->touchSensitivity,
                                                       (int)TouchSensitivity::Low, (int)TouchSensitivity::High);
+    tmp->encoderAccel = (EncoderAccel)jsonInt(in["encoderAccel"], (int)tmp->encoderAccel,
+                                              (int)EncoderAccel::Off, (int)EncoderAccel::Everywhere);
     tmp->AudioEngineEnabled = in["AudioEngineEnabled"] | tmp->AudioEngineEnabled;
     tmp->usbAudioEnabled = in["usbAudioEnabled"] | tmp->usbAudioEnabled;
     tmp->usbSerialGuard = in["usbSerialGuard"] | tmp->usbSerialGuard;

@@ -38,6 +38,9 @@ void CrosspadSettings::loadFrom(IKeyValueStore& store) {
                                                   (uint8_t)TouchSensitivity::Low,
                                                   (uint8_t)TouchSensitivity::Low,
                                                   (uint8_t)TouchSensitivity::High);
+    encoderAccel = (EncoderAccel)readU8In(store, "cfg_display", "enc_accel",
+                                          (uint8_t)EncoderAccel::Edit,
+                                          (uint8_t)EncoderAccel::Off, (uint8_t)EncoderAccel::Everywhere);
 
     // Recorder
     /* The fallback, not the constructor's: this load() is what a boot sees. */
@@ -197,6 +200,7 @@ void CrosspadSettings::saveTo(IKeyValueStore& store) {
     store.saveBool("cfg_display", "drawer_en", quickSettingsEnabled);
     store.saveU8("cfg_display", "home_view", (uint8_t)launcherStyle);
     store.saveU8("cfg_display", "touch_sens", (uint8_t)touchSensitivity);
+    store.saveU8("cfg_display", "enc_accel", (uint8_t)encoderAccel);
 
     // Recorder
     store.saveBool("cfg_rec", "auto_trim", recorderAutoTrim);
