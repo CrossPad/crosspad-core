@@ -253,12 +253,17 @@ public:
         if (engine_) engine_->stop();
     }
 
+    /// Empties scene @p idx; every scene only when asked to with a negative
+    /// index. An index the engine has no scene for clears nothing (the
+    /// engine bounds it, see ISequencerEngine::clearSeq()): until 2.48.1 a
+    /// scene above Limits::MAX_SEQ_INDEX fell through to "all", so CLEAR on
+    /// scene 5..8 of a PatternSequencer emptied the whole kit.
     void eraseSeq(int8_t idx = -1) {
         if (!engine_) return;
-        if (idx < 0 || idx > Limits::MAX_SEQ_INDEX) {
+        if (idx < 0) {
             engine_->clearAll(0, 127);
         } else {
-            engine_->clearSeq(idx, 127);
+            engine_->clearSeq((uint8_t)idx, 127);
         }
     }
 
