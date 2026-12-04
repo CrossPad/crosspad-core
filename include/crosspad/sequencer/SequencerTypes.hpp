@@ -46,6 +46,13 @@ enum class Quantization : uint8_t {
     Off              = 127
 };
 
+/// Note repeat: a pad held plays again on every line of this grid (Off: a
+/// hit is one hit). Lines to a beat: 1, 2, 3, 4, 6, 8, 12.
+enum class NoteRepeat : uint8_t {
+    Off, Quarter, Eighth, EighthTriplet, Sixteenth, SixteenthTriplet, ThirtySecond, ThirtySecondTriplet,
+    Count
+};
+
 /// Sequencer constants
 struct SequencerLimits {
     static constexpr uint8_t MAX_SEQ_LENGTH = 16;

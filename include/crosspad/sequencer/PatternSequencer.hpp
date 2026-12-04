@@ -320,6 +320,23 @@ public:
     void setErasing(bool on) override { erasing_.store(on, std::memory_order_relaxed); }
     bool erasing() const override { return erasing_.load(std::memory_order_relaxed); }
 
+    // ── Note repeat ───────────────────────────────────────────────────────
+    /// A pad held plays again on every line of this grid, as on the MPC:
+    /// on the clock's lines while the pattern runs, every so many beats of
+    /// the tempo from the press while it is stopped. A take records each
+    /// repeat as a hit one line apart, the press itself one line long. Off:
+    /// a hit is one hit. Set from the UI, any thread.
+    using NoteRepeat = crosspad::NoteRepeat;
+    void setNoteRepeat(NoteRepeat r) override { repeat_.store((uint8_t)(r < NoteRepeat::Count ? r : NoteRepeat::Off)); }
+    NoteRepeat noteRepeat() const override { return (NoteRepeat)repeat_.load(std::memory_order_relaxed); }
+    /// Lines of @p r to a beat; 0 for Off.
+    static uint8_t repeatPerBeat(NoteRepeat r);
+    /// A pad is held with note repeat on: poll as often as while playing.
+    bool noteRepeatActive() const
+    {
+        return repeat_.load(std::memory_order_relaxed) != 0 && repHeld_.load(std::memory_order_relaxed) != 0;
+    }
+
     // ── Song ──────────────────────────────────────────────────────────────
     // Edited under editMutex_ like the scenes; each block is one atomic word
     // and the length another, so the UI reads them without the lock.
@@ -464,6 +481,12 @@ private:
     /// first if a note still holds it, then held for what is left of @p len
     /// after the @p gone samples of this poll it sounds in, or a hit.
     void     strike(uint8_t route, uint8_t pad, uint8_t vel, uint8_t perf, uint32_t len, uint32_t gone);
+    /// Note repeat: the held pads on every line of [from, to) on the clock.
+    void     fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bool taking);
+    /// Note repeat with the clock stopped: on the tempo, from each press.
+    void     fireRepeatsStopped();
+    /// A recorded note's length, set now: a press under note repeat is one line.
+    void     setLastLength(uint8_t seq, uint8_t pad, uint32_t pos, uint32_t len);
     /// A block's own notes due in [@p from, @p to) of their @p loop.
     void     fireNotes(const std::vector<SongNote>& notes, uint32_t loop, uint32_t from, uint32_t to,
                        uint8_t route, uint8_t swingScene);
@@ -545,6 +568,18 @@ private:
     std::atomic<bool> dirty_{false};
     std::atomic<uint32_t> editGen_{0};
     std::atomic<bool> erasing_{false};
+    /* Note repeat. The pad thread (noteIn/noteOut) keeps which pads are held,
+     * how hard, where on the clock and when; the poll keeps what it has done
+     * with each press. */
+    std::atomic<uint8_t>  repeat_{0};
+    std::atomic<uint16_t> repHeld_{0};
+    std::atomic<uint8_t>  repVel_[16] = {};
+    std::atomic<uint32_t> repPressPos_[16] = {};
+    std::atomic<int64_t>  repPressUs_[16] = {};
+    std::atomic<uint32_t> repPresses_[16] = {};
+    uint32_t repSeen_[16] = {};   ///< the press each pad's repeats are counted from
+    bool     repFirst_[16] = {};  ///< its first line not judged yet: too close to the press is the press
+    int64_t  repNextUs_[16] = {}; ///< stopped: when it plays again
     mutable std::recursive_mutex editMutex_;
     struct Press { uint8_t pad; uint8_t vel; bool on; uint8_t perf; uint8_t route; };
     /// A poll fires at most a whole scene, releases each of those notes, and

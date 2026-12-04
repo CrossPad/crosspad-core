@@ -191,6 +191,8 @@ public:
     bool    halveScene(uint8_t s)  { return engine_ ? engine_->halveScene(s) : false; }
     void    setErasing(bool on)    { if (engine_) engine_->setErasing(on); }
     bool    isErasing() const      { return engine_ ? engine_->erasing() : false; }
+    void       setNoteRepeat(NoteRepeat r) { if (engine_) engine_->setNoteRepeat(r); }
+    NoteRepeat noteRepeat() const          { return engine_ ? engine_->noteRepeat() : NoteRepeat::Off; }
     float   getProgress() const    { return engine_ ? engine_->progress() : 0.0f; }
     void    setCountIn(bool on)    { if (engine_) engine_->setCountIn(on); }
     bool    getCountIn() const     { return engine_ && engine_->countIn(); }
