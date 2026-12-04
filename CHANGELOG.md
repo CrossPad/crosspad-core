@@ -6,6 +6,26 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.50.0 — 2026-12-04
+
+### Added
+
+- Store shelves: `FwCategory` (`Music`, `Tools`, `Games`), `fwCategoryName()`
+  / `fwCategoryFromName()` and `FwStoreKit::category`, read from the catalog
+  kit's `"category"` (kept by the card-cache filter). A kit without one, or
+  with a name this device does not know, is Music.
+- Per-app versions on a kit card: `FwKitDetail::appVersions` (beside `apps`,
+  `kFwAppVersionMax` 24 bytes), read from `"app_versions": {"<id>":
+  "<version>"}` in a kit-detail version entry and in `manifest.json`, a
+  leading `v` dropped, "" when the kit does not say. `fwKitDetailMerge()`
+  fills an app's missing version from the other side by app id.
+- `AppVersion::version`, the last member: `git describe --tags --always` of
+  the app's directory without a leading `v`, "" when git fails or the
+  directory is not its own repo (nullptr from an older generator's table).
+  `crosspad_generate_app_versions(... JSON <path>)` also writes
+  `{"apps": {"<appId>": "<version>"}}` for the packaging tools.
+  `tests/test_fw_store.cpp`.
+
 ## 2.49.1 — 2026-12-03
 
 ### Fixed

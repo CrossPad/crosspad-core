@@ -17,6 +17,11 @@ namespace crosspad {
  * `ref` is the manifest pin when the project records one, otherwise the branch
  * that was checked out. `dirty` means the worktree had uncommitted changes at
  * configure time — the commit alone does not describe that build.
+ *
+ * `version` is `git describe --tags --always` with a leading 'v' dropped
+ * ("0.24.3", "0.24.3-5-g3a9c689", a bare short SHA for an untagged repo), ""
+ * when git failed or the directory is not its own repo. It is the last member
+ * so a table from an older generator still compiles: there it is nullptr.
  */
 struct AppVersion {
     const char* component;  ///< e.g. "crosspad-sampler"
@@ -24,6 +29,7 @@ struct AppVersion {
     const char* commit;     ///< short SHA at configure time
     const char* ref;        ///< manifest pin, else checked-out branch
     bool dirty;             ///< worktree had uncommitted changes
+    const char* version;    ///< git describe, no leading 'v'; "" or nullptr when unknown
 };
 
 /// Number of entries in the generated table.
