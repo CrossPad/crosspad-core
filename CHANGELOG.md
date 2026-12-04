@@ -6,7 +6,9 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
-## 2.50.0 — 2026-12-04
+## 2.51.0 — 2026-12-04
+
+(Numbered after release/2.50.0 (Sequences), which was open at the same time; rebase onto it before merging.)
 
 ### Added
 
