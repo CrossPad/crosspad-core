@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "crosspad/sequencer/PatternSequencer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1402,4 +1403,83 @@ TEST_CASE("sequencer: a song's blocks play with their own track's swing", "[seq]
     CHECK(r.fired == std::vector<uint8_t>{2});           // the straight one on time, the swung one not yet
     r.run(kBeat / 4);
     CHECK(r.fired == std::vector<uint8_t>{2, 1});
+}
+
+// ── note repeat ────────────────────────────────────────────────────────────
+
+TEST_CASE("sequencer: note repeat plays a held pad on every line while the pattern runs", "[seq][noterepeat]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    r.seq.setCountIn(false);
+    r.seq.playback();
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Sixteenth);
+    r.run(kBlock);                           // running, a hair past beat one
+    r.seq.noteIn(5, 100);                    // held: the press itself is the first hit
+    CHECK(r.seq.noteRepeatActive());
+    r.run(kBeat * 2 - kBlock);               // to beat three: 8 sixteenths, the press's line is the press
+    const auto hits = std::count(r.fired.begin(), r.fired.end(), (uint8_t)5);
+    CHECK(hits == 7);
+    r.seq.noteOut(5);
+    CHECK_FALSE(r.seq.noteRepeatActive());
+    r.fired.clear();
+    r.run(kBeat);
+    CHECK(r.fired.empty());                  // let go: no more
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: note repeat off is one hit, and triplets are three to the beat", "[seq][noterepeat]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    r.seq.setCountIn(false);
+    r.seq.playback();
+    r.run(kBlock);
+    r.seq.noteIn(2, 90);
+    r.run(kBeat);
+    CHECK(r.fired.empty());                  // off: the pad logic played the press, nothing more
+    r.seq.noteOut(2);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::EighthTriplet);
+    r.seq.noteIn(2, 90);
+    r.run(kBeat * 2);
+    const auto hits = std::count(r.fired.begin(), r.fired.end(), (uint8_t)2);
+    CHECK((hits == 5 || hits == 6));         // six lines in two beats, the first may be the press's
+    r.seq.noteOut(2);
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a take under note repeat records each repeat on its line", "[seq][noterepeat]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    r.seq.setCountIn(false);
+    r.seq.setQuantization(Quantization::Sixteenth);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Eighth);
+    r.seq.record();
+    r.run(kBlock);
+    r.seq.noteIn(7, 110);
+    r.run(kBeat * 2 - kBlock);               // two beats: the press and three repeats
+    r.seq.noteOut(7);
+    r.run(kBlock);
+    REQUIRE(r.seq.eventCount(0) == 4);
+    for (uint16_t i = 0; i < 4; ++i) {
+        uint32_t pos = 0; uint8_t pad = 0, vel = 0;
+        REQUIRE(r.seq.eventAt(0, i, pos, pad, vel));
+        CHECK(pad == 7);
+        CHECK(pos % (kBeat / 2) == 0);       // on the eighths
+    }
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: stopped, note repeat plays on the tempo from the press", "[seq][noterepeat]") {
+    Rig r;
+    r.clock.setBpm(200.0f);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::ThirtySecond);   // 37.5 ms at 200 BPM
+    r.seq.noteIn(4, 100);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200)) {
+        r.seq.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    r.seq.noteOut(4);
+    const auto hits = std::count(r.fired.begin(), r.fired.end(), (uint8_t)4);
+    CHECK(hits >= 4);
+    CHECK(hits <= 6);
 }
