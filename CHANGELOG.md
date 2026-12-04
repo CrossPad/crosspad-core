@@ -6,6 +6,26 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.50.0 — 2026-12-04
+
+### Added
+
+- Sequences: sixteen named parts of a song on the pads (`AudioSong::seqs`,
+  `SongSeq`), each a range of bars of the one timeline with a colour, a
+  LAUNCH (now, beat, bar, end) and a THEN (loop, next, stop), and the song's
+  order (`AudioSong::order`, `SongEntry`, repeats 1-16). Create, length
+  (clips past a shortened end are hidden and come back), copy, clear, swap;
+  `insertBars`/`deleteBars` move them; song.json `seqs`, `order`,
+  `seq_bars`; an old song opens as one sequence "SONG".
+- `ISongEngine::seqLaunch()`, `seqCancel()`, `seqPlaySong()`, `seqState()`:
+  live mode (a launch lands on its line on the sample: the ring is mixed
+  again from it; THEN kept ahead of the ring) and song mode (the order with
+  its repeats, then stop), both a plan laid over the flattened timeline.
+  `positionBars()` maps back to the timeline.
+- `SongTransport::setPlayHook()`: a screen that starts the song its own way;
+  the transport's position counts the sequence's or the song's bars in live
+  and song mode.
+
 ## 2.49.1 — 2026-12-03
 
 ### Fixed

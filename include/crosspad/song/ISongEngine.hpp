@@ -512,6 +512,32 @@ public:
     /// False on a platform with no live transport.
     virtual bool liveState(LiveState& out) { (void)out; return false; }
 
+    // ── Sequences (AudioSong::seqs): live and song mode ───────────────────
+    /// Where the sequences' playback is, read from a UI timer.
+    struct SeqState {
+        bool     playing = false;
+        uint8_t  mode = 0;            ///< 0 the timeline (Arrange), 1 live, 2 song
+        int8_t   slot = -1;           ///< the sequence sounding now; -1 none (or a cleared entry)
+        int8_t   queued = -1;         ///< launched, waiting for its line
+        int16_t  entry = -1;          ///< song mode: the entry playing
+        uint8_t  pass = 0;            ///< song mode: the entry's repeat playing, from 0
+        float    frac = 0.0f;         ///< 0..1 into the pass
+        double   seqBars = 0.0;       ///< bars into the sequence
+        double   songBars = 0.0;      ///< bars since the mode began (song mode: into the song)
+    };
+    /// Live mode: launch sequence @p slot. Stopped, it starts at once from
+    /// its bar 1; playing, it takes over on its own launch line
+    /// (SongSeq::launch) and plays round, or as its THEN says. Pressed again
+    /// while it waits for the line it is called off (seqCancel()).
+    virtual bool seqLaunch(uint8_t slot) { (void)slot; return false; }
+    /// Call off a launch still waiting for its line.
+    virtual void seqCancel() {}
+    /// Song mode: the song's order (AudioSong::order) from @p entry, each
+    /// sequence its repeats, then stop. With no entries, sequence
+    /// @p slotIfEmpty plays once.
+    virtual bool seqPlaySong(int entry, int slotIfEmpty) { (void)entry; (void)slotIfEmpty; return false; }
+    virtual bool seqState(SeqState& out) { (void)out; return false; }
+
     // ── Playback ──────────────────────────────────────────────────────────
     /// Requests too: playing() turns true once the platform has the clips open.
     /// Bars the song plays (and loops) over: AudioSong::playEnd(), and at

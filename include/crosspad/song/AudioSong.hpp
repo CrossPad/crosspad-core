@@ -119,6 +119,48 @@ struct RangeClip {
     SongClip clip;
 };
 
+/// When a sequence launched while another plays starts (SongSeq::launch):
+/// at once, on the next beat, on the next bar of the playing sequence, or
+/// at the end of its pass. Nothing playing, every one starts at once.
+enum class SeqLaunch : uint8_t { Now = 0, Beat = 1, Bar = 2, End = 3 };
+/// What a sequence does at the end of a pass in live mode (SongSeq::then).
+enum class SeqThen : uint8_t { Loop = 0, Next = 1, Stop = 2 };
+
+/// One part of the song -- INTRO, VERSE, CHORUS -- on a pad: a named range
+/// of bars of the song's one timeline, with its own clips on the shared
+/// tracks. Sequences lie back to back on the timeline; a slot is a pad, not
+/// a place, so two slots swap without a clip moving. Launched from the pads
+/// they play one at a time, round and round (live mode); the song's order
+/// plays them one after another (AudioSong::order, song mode).
+///
+/// A sequence made shorter leaves its clips where they were: past its end,
+/// up to the next sequence, they are hidden and do not play, and making it
+/// longer again brings them back (AudioSong::seqHiddenClips()).
+struct SongSeq {
+    static constexpr int      kColours = 6;     ///< teal, blue, amber, red, purple, lime
+    static constexpr uint16_t kMaxBars = 64;    ///< what the screen sets; an old song's one may be longer
+    static constexpr size_t   kNameMax = 11;
+    std::string name;
+    uint32_t start = 0;             ///< its first bar on the timeline
+    uint16_t bars = 0;              ///< 0: the slot is free
+    uint8_t  colour = 0;            ///< 0..kColours-1
+    SeqLaunch launch = SeqLaunch::Bar;
+    SeqThen   then = SeqThen::Loop;
+    /// What a song entry of a sequence cleared since plays as: silence this
+    /// long, greyed out (0 while the slot holds a sequence).
+    uint16_t cleared = 0;
+    bool used() const { return bars > 0; }
+    uint32_t end() const { return start + bars; }
+};
+
+/// A line of the song's order: sequence @c seq (a slot), played @c repeat
+/// times in a row.
+struct SongEntry {
+    static constexpr uint8_t kMaxRepeat = 16;
+    uint8_t seq = 0;
+    uint8_t repeat = 1;
+};
+
 /// What AudioSong::load() found. Unreadable (corrupt, or saved by newer
 /// firmware) is kept apart from New so nobody saves an empty song over it.
 enum class SongLoad : uint8_t { New, Loaded, Unreadable };
@@ -334,6 +376,63 @@ public:
     void removeClipSet(int index);
     static constexpr int kMaxSets = 8;
 
+    // ── Sequences (SongSeq) ───────────────────────────────────────────────
+    static constexpr int kSeqSlots = 16;        ///< one per pad
+    static constexpr int kMaxEntries = 64;      ///< the song's order
+    /// A slot each, pad 0 (bottom left) first.
+    SongSeq seqs[kSeqSlots];
+    /// The song: the sequences in the order they play, each a number of times.
+    std::vector<SongEntry> order;
+    /// The length the next new sequence takes: the last one set or made.
+    uint16_t seqLastBars = 8;
+
+    bool hasSeqs() const;
+    int  seqCount() const;
+    /// The slot whose sequence holds @p bar, or -1.
+    int  seqAt(uint32_t bar) const;
+    /// Where the last sequence ends, hidden clips after it included: where
+    /// a new one is laid.
+    uint32_t seqsEnd() const;
+    /// An old song, made before sequences: the whole of it, @p bars long,
+    /// becomes one sequence "SONG" in slot 0, played once by the order.
+    /// Nothing for a song that has sequences or no bars.
+    bool seqAdoptWhole(uint32_t bars);
+    /// A new sequence in free slot @p slot: "SEQ n", seqLastBars long, the
+    /// slot's colour, laid after the last one. False when it is taken.
+    bool seqCreate(int slot);
+    /// Sequence @p slot @p bars long (1..). Shorter keeps the clips past the
+    /// new end (hidden); longer takes the room up to the next sequence first,
+    /// then moves everything after it later (insertBars()).
+    bool seqSetBars(int slot, uint32_t bars, uint32_t spBar);
+    /// Blocks that start past the end of sequence @p slot and before the
+    /// next one: hidden, not played.
+    int  seqHiddenClips(int slot) const;
+    /// A bit per track with something to play in sequence @p slot.
+    uint32_t seqTrackMask(int slot) const;
+    /// Copy sequence @p from into slot @p to: its settings, and its clips to
+    /// bars of their own, laid after the last sequence (a sequence in @p to
+    /// is cleared first). False when @p from is free or they are the same.
+    bool seqCopy(int from, int to, uint32_t spBar);
+    /// Empty slot @p slot: its bars, hidden clips included, are taken out of
+    /// the timeline (deleteBars()). Song entries of it stay and play silence
+    /// as long as it was (SongSeq::cleared).
+    bool seqClear(int slot, uint32_t spBar);
+    /// Swap two slots (PAD): the sequences stay where they are on the
+    /// timeline; the song's entries follow them.
+    bool seqSwap(int a, int b);
+    /// The first free slot after @p after, wrapping; -1 when all are taken.
+    int  seqFreeSlot(int after = -1) const;
+    /// Bars entry @p i plays: its sequence's, or the silence of a cleared one,
+    /// times its repeats.
+    uint32_t entryBars(int i) const;
+    /// Bars of the whole order.
+    uint32_t orderBars() const;
+    /// Insert sequence @p seq into the order at @p at (clamped), once.
+    bool orderInsert(int at, uint8_t seq);
+    bool orderRemove(int i);
+    /// Move entry @p i by @p by places (-1 up, +1 down). False at an end.
+    bool orderMove(int i, int by);
+
     SongLoad load(const std::string& projectDir) { return load(projectDir, fileName()); }
     /// The project in @p projectDir from its file @p file (snapshotFileName()) instead of song.json.
     SongLoad load(const std::string& projectDir, const char* file);
@@ -527,6 +626,12 @@ private:
     /// @p c from @p skip bars into it, for @p bars bars.
     SongClip part(int track, const SongClip& c, uint32_t skip, uint32_t bars, uint32_t spBar) const;
     void dropSeqBlocks(int track);
+    /// Everything from bar @p at on -- blocks (cut there first), the set
+    /// length, sequences starting there or later -- @p by bars later.
+    void shiftFrom(uint32_t at, uint32_t by, uint32_t spBar);
+    /// deleteBars()'s part for the sequences: [@p from, @p to) gone, a
+    /// sequence wholly inside it freed (SongSeq::cleared keeps its length).
+    void pullSeqs(uint32_t from, uint32_t to);
 };
 
 /// @p name is one plain path component -- not empty, not "." or "..", no
