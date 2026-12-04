@@ -232,7 +232,7 @@ double SongEngine::Impl::positionBars() const {
     const uint32_t spb = spBar_.load();
     if (!spb) return 0.0;
     const uint32_t pos = pos_.load();
-    if (seqMode_.load() != kSeqOff) {
+    if (seqMode_.load() != kSeqOff && playing()) {
         /* Where on the timeline that is: Arrange's playhead over a sequence. */
         std::lock_guard<std::mutex> pl(planMutex_);
         for (const PlanStep& st : plan_)
