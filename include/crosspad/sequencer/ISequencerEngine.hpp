@@ -71,6 +71,8 @@ public:
 
     // --- Erase ---
     virtual void clearAll(uint8_t startNote, uint8_t endNote) = 0;
+    /// Empties one sequence. An index the engine does not have clears
+    /// nothing; it is never a way to say "all" (that is clearAll()).
     virtual void clearSeq(uint8_t seqIdx, uint8_t endNote) = 0;
 
     // --- Scenes (optional) ---
@@ -110,6 +112,9 @@ public:
     /// playing into it.
     virtual void     setErasing(bool on) { (void)on; }
     virtual bool     erasing() const { return false; }
+    /// Note repeat (NoteRepeat). An engine without it keeps it Off.
+    virtual void       setNoteRepeat(NoteRepeat r) { (void)r; }
+    virtual NoteRepeat noteRepeat() const { return NoteRepeat::Off; }
     /// 0..1 through the loop that is sounding, for a playhead.
     virtual float    progress() const { return 0.0f; }
 

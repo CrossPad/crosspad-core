@@ -6,7 +6,7 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
-## 2.49.0 — 2026-12-01
+## 2.51.0 — 2026-12-05
 
 ### Added
 
@@ -37,6 +37,46 @@ are described in their `chore: X.Y.Z` commits.
   (`IGuiPlatform::setLcdBrightness`) as defence in depth.
 - crosspad-gui's two slider ranges (`Settings -> Display`, the quick-settings drawer) stop
   being literals and read this constant, so the UI and the library cannot drift again.
+
+## 2.50.0 — 2026-12-04
+
+### Added
+
+- Note repeat in `PatternSequencer` (`NoteRepeat` in `SequencerTypes.hpp`:
+  `Off`, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T; `setNoteRepeat()` /
+  `noteRepeat()` on `ISequencerEngine` and `SequencerController`, default
+  no-ops). A pad held through the pad manager's input tap plays again on every
+  line of the rate: on the clock's grid while the transport runs, timed from
+  the press while it is stopped. Each repeat sounds half a line; under REC/DUB
+  it is a note of the take on its line, that long, and the press itself is
+  taken one line long. A grid line closer than
+  2/5 of a step to the press is skipped, so a press just before a line is not
+  a flam. `noteRepeatActive()` tells the platform's poll loop that a held pad
+  needs the fast poll while the transport is stopped.
+  `tests/test_PatternSequencer.cpp` `[noterepeat]`.
+
+## 2.49.1 — 2026-12-03
+
+### Fixed
+
+- `SequencerController::eraseSeq(idx)` empties the scene asked for, whichever
+  of the engine's scenes it is. It compared the index with
+  `SequencerLimits::MAX_SEQ_INDEX` (3, the controller's own four-slot
+  bookkeeping) and sent anything above it to `clearAll()`, so the Sequencer's
+  CLEAR on scene 5, 6, 7 or 8 of a `PatternSequencer` (8 scene slots) emptied
+  every scene of the kit. Now only a negative index (the default argument)
+  means "all"; an index the engine has no scene for clears nothing.
+  `tests/test_SequencerErase.cpp`.
+
+## 2.49.0 — 2026-12-02
+
+### Added
+
+- `EncoderAccel` (`CrosspadSettings::encoderAccel`, NVS `cfg_display/enc_accel`,
+  `encoderAccel` in the settings JSON): where a fast turn of the navigation
+  encoder steps further than one unit a detent -- `Off`, `Edit` (only while a
+  value is being edited; the default) or `Everywhere` (the focus walk too).
+  The rule itself is crosspad-gui's.
 
 ## 2.48.0 — 2026-11-25
 
