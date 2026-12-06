@@ -15,9 +15,10 @@ void PatternSequencer::noteIn(uint8_t pad, uint8_t velocity)
      * by the time poll() drains the ring the mode may have changed. */
     PadPerformance perf;
     if (perfSource_) perf = perfSource_(perfCtx_, pad, velocity);
-    /* Note repeat: which pads are held, how hard, where and when. */
+    /* Note repeat: which pads are held, how hard, as what, where and when. */
     if (pad < 16) {
         repVel_[pad].store(velocity ? velocity : 1, std::memory_order_relaxed);
+        repPerf_[pad].store(perf.pack(), std::memory_order_relaxed);
         repPressPos_[pad].store(clock_ ? clock_->positionSamples() : 0, std::memory_order_relaxed);
         repPressUs_[pad].store(std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch()).count(),
@@ -180,6 +181,9 @@ void PatternSequencer::drainInput(uint32_t loop)
                         (state_ == SequencerState::Running || state_ == SequencerState::PreBeat);
     while (tail != head) {
         const Hit& h = ring_[tail];
+        /* A press made with ERASE held names a pad to take out for as long as
+         * it is down: it does not turn into a roll when ERASE lets go first. */
+        if (h.vel && h.pad < 16) repErase_[h.pad] = erasing;
         /* A release ends the note its press opened, whatever the transport
          * is doing by now: a punch-out between the two still keeps the note. */
         if (!h.vel) {
@@ -1299,16 +1303,34 @@ void PatternSequencer::setLastLength(uint8_t seq, uint8_t pad, uint32_t pos, uin
     }
 }
 
+bool PatternSequencer::padOnLine(uint8_t seq, uint8_t pad, uint32_t pos, bool freshOnly) const
+{
+    if (seq >= kNumSequences) return false;
+    for (uint16_t i = 0; i < counts_[seq]; ++i) {
+        const Event& e = events_[seq][i];
+        if (e.pad == pad && e.pos == pos && (e.fresh || !freshOnly)) return true;
+    }
+    return false;
+}
+
 /* Every line of the grid in [from, to) plays every held pad again -- half a
  * line long -- except a pad's first line when it falls just after its press:
- * the press was that hit, a second one there is a flam. A take records each
- * repeat on its line. */
+ * the press was that hit, a second one there is a flam. A repeat is the
+ * finger's hit again: it sounds as the press did (16 levels: the source pad
+ * at its level), where the scene's notes play, and not at all while the pad
+ * is one ERASE is taking out. A take records each repeat on its line of the
+ * quantise grid -- once: a rate finer than the grid, or a roll held round the
+ * loop, lands on a line the pad already has. */
 void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bool taking)
 {
     const uint8_t per = repeatPerBeat(noteRepeat());
     const uint32_t spb = clock_ ? clock_->samplesPerBeat() : 0;
     if (!per || spb < 2 || from >= to) return;
     const uint32_t step = spb / per, gate = step / 2;
+    const uint8_t route = sceneRoute();
+    /* A Record pass takes out the old notes as it reaches them, so only what
+     * this pass wrote holds a line; an overdub layers on all of them. */
+    const bool replacing = mode_ == SequencerMode::Record;
     const uint16_t held = repHeld_.load(std::memory_order_acquire);
     for (uint8_t pad = 0; pad < 16; ++pad) {
         if (!(held & (1u << pad))) continue;
@@ -1318,12 +1340,13 @@ void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bo
             repFirst_[pad] = true;
         }
     }
+    if (erasing_.load(std::memory_order_relaxed)) return;
     for (uint64_t k = ((uint64_t)from * per + spb - 1) / spb;; ++k) {
         const uint32_t line = (uint32_t)(k * spb / per);
         if (line >= to) break;
         if (line < from) continue;
         for (uint8_t pad = 0; pad < 16; ++pad) {
-            if (!(held & (1u << pad))) continue;
+            if (!(held & (1u << pad)) || repErase_[pad]) continue;
             if (repFirst_[pad]) {
                 repFirst_[pad] = false;
                 const uint32_t at = repPressPos_[pad].load(std::memory_order_relaxed);
@@ -1331,10 +1354,12 @@ void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bo
                 if (dist < step * 2 / 5) continue;
             }
             const uint8_t vel = repVel_[pad].load(std::memory_order_relaxed);
-            strike(0, pad, vel, 0, gate, to - line);
+            const uint8_t perf = repPerf_[pad].load(std::memory_order_relaxed);
+            strike(route, pad, vel, perf, gate, to - line);
             if (taking && activeSeq_ < kNumSequences) {
                 const uint32_t at = quantise(line, loop);
-                addEvent(activeSeq_, at, pad, vel, 0);
+                if (padOnLine(activeSeq_, pad, at, replacing)) continue;
+                addEvent(activeSeq_, at, pad, vel, perf);
                 setLastLength(activeSeq_, pad, at, gate);
             }
         }
@@ -1353,6 +1378,8 @@ void PatternSequencer::fireRepeatsStopped()
     const int64_t interval = (int64_t)(60.0e6 / ((double)bpm * per));
     const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool erasing = erasing_.load(std::memory_order_relaxed);
+    const uint8_t route = sceneRoute();
     for (uint8_t pad = 0; pad < 16; ++pad) {
         if (!(held & (1u << pad))) continue;
         const uint32_t presses = repPresses_[pad].load(std::memory_order_acquire);
@@ -1361,8 +1388,9 @@ void PatternSequencer::fireRepeatsStopped()
             repFirst_[pad] = false;
             repNextUs_[pad] = repPressUs_[pad].load(std::memory_order_relaxed) + interval;
         }
-        if (now < repNextUs_[pad]) continue;
-        strike(0, pad, repVel_[pad].load(std::memory_order_relaxed), 0, 0, 0);
+        if (now < repNextUs_[pad] || erasing || repErase_[pad]) continue;
+        strike(route, pad, repVel_[pad].load(std::memory_order_relaxed),
+               repPerf_[pad].load(std::memory_order_relaxed), 0, 0);
         repNextUs_[pad] += interval;
         if (now - repNextUs_[pad] > interval) repNextUs_[pad] = now + interval;   // a poll that came late
     }

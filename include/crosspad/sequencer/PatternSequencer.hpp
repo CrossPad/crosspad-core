@@ -326,8 +326,20 @@ public:
     /// the tempo from the press while it is stopped. A take records each
     /// repeat as a hit one line apart, the press itself one line long. Off:
     /// a hit is one hit. Set from the UI, any thread.
+    ///
+    /// A repeat is the press again: it sounds as the press did (under 16
+    /// levels the source pad at its level) on the scene's route, a take keeps
+    /// it on its line of the quantise grid unless this pad already has a note
+    /// there, and a pad pressed with ERASE held does not repeat. Switching it
+    /// on from Off forgets the pads held so far: only a press made from then
+    /// on rolls, so one whose release never reached noteOut() cannot.
     using NoteRepeat = crosspad::NoteRepeat;
-    void setNoteRepeat(NoteRepeat r) override { repeat_.store((uint8_t)(r < NoteRepeat::Count ? r : NoteRepeat::Off)); }
+    void setNoteRepeat(NoteRepeat r) override
+    {
+        const uint8_t v = (uint8_t)(r < NoteRepeat::Count ? r : NoteRepeat::Off);
+        if (v && !repeat_.load(std::memory_order_relaxed)) repHeld_.store(0, std::memory_order_release);
+        repeat_.store(v);
+    }
     NoteRepeat noteRepeat() const override { return (NoteRepeat)repeat_.load(std::memory_order_relaxed); }
     /// Lines of @p r to a beat; 0 for Off.
     static uint8_t repeatPerBeat(NoteRepeat r);
@@ -501,6 +513,9 @@ private:
     /// A Record take replaces as it goes: what was there before, under the
     /// part of the loop the head is passing, is taken out before it sounds.
     void     eraseWindow(uint32_t from, uint32_t to);
+    /// Scene @p seq has a note of @p pad stored at @p pos (@p freshOnly: one
+    /// recorded during the pass now playing).
+    bool     padOnLine(uint8_t seq, uint8_t pad, uint32_t pos, bool freshOnly) const;
     /// poll() under editMutex_; its presses are collected, not played.
     void     pollLocked();
     /// A press or release for the sink: played at once, or -- inside poll()
@@ -574,12 +589,14 @@ private:
     std::atomic<uint8_t>  repeat_{0};
     std::atomic<uint16_t> repHeld_{0};
     std::atomic<uint8_t>  repVel_[16] = {};
+    std::atomic<uint8_t>  repPerf_[16] = {};  ///< what the press sounded as (PadPerformance::pack())
     std::atomic<uint32_t> repPressPos_[16] = {};
     std::atomic<int64_t>  repPressUs_[16] = {};
     std::atomic<uint32_t> repPresses_[16] = {};
     uint32_t repSeen_[16] = {};   ///< the press each pad's repeats are counted from
     bool     repFirst_[16] = {};  ///< its first line not judged yet: too close to the press is the press
     int64_t  repNextUs_[16] = {}; ///< stopped: when it plays again
+    bool     repErase_[16] = {};  ///< its press came with ERASE held: an erase, not a roll
     mutable std::recursive_mutex editMutex_;
     struct Press { uint8_t pad; uint8_t vel; bool on; uint8_t perf; uint8_t route; };
     /// A poll fires at most a whole scene, releases each of those notes, and

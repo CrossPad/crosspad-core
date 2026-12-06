@@ -1483,3 +1483,229 @@ TEST_CASE("sequencer: stopped, note repeat plays on the tempo from the press", "
     CHECK(hits >= 4);
     CHECK(hits <= 6);
 }
+
+// ── note repeat: a repeat is the finger's hit again ────────────────────────
+
+namespace {
+struct Struck { uint8_t route, pad, vel; PadPerformance perf; };
+
+/// Rig whose sink also keeps where each strike went and what it sounded as.
+struct RepeatRig : Rig {
+    std::vector<Struck> struck;
+    RepeatRig() {
+        seq.setSink([](void* ctx, uint8_t route, uint8_t pad, uint8_t vel, bool on, PadPerformance perf) {
+            if (on) static_cast<RepeatRig*>(ctx)->struck.push_back({route, pad, vel, perf});
+        }, this);
+        seq.setSceneBars(0, 1);
+        seq.setCountIn(false);
+    }
+    /// The pads in 16 levels of velocity: every pad sounds pad 3, this hard.
+    void sixteenLevels() {
+        seq.setPerformanceSource([](void*, uint8_t, uint8_t& vel) {
+            PadPerformance p;
+            p.levels = PadLevels::Velocity;
+            p.source = 3;
+            vel = 77;
+            return p;
+        }, nullptr);
+    }
+    /// Events of @p pad in scene 0 stored at @p pos.
+    int at(uint32_t pos, uint8_t pad) const {
+        int n = 0;
+        for (uint16_t i = 0; i < seq.eventCount(0); ++i) {
+            uint32_t p = 0; uint8_t pd = 0, v = 0;
+            seq.eventAt(0, i, p, pd, v);
+            if (p == pos && pd == pad) ++n;
+        }
+        return n;
+    }
+    /// Events that share their pad and position with an earlier one.
+    int stacked() const {
+        int n = 0;
+        for (uint16_t i = 0; i < seq.eventCount(0); ++i) {
+            uint32_t p = 0; uint8_t pd = 0, v = 0;
+            seq.eventAt(0, i, p, pd, v);
+            for (uint16_t j = 0; j < i; ++j) {
+                uint32_t q = 0; uint8_t qd = 0, w = 0;
+                seq.eventAt(0, j, q, qd, w);
+                if (q == p && qd == pd) { ++n; break; }
+            }
+        }
+        return n;
+    }
+};
+} // namespace
+
+TEST_CASE("sequencer: note repeat under 16 levels rolls the source pad, and the take keeps it", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.sixteenLevels();
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Sixteenth);
+    r.seq.record();
+    r.run(kBlock);
+    r.seq.noteIn(9, 110);
+    r.run(kBeat - kBlock);                   // one beat: the press and three repeats
+    r.seq.noteOut(9);
+    r.run(kBlock);
+    REQUIRE(r.struck.size() == 3);
+    for (const Struck& s : r.struck) {
+        CHECK(s.pad == 9);
+        CHECK(s.vel == 77);                  // the level's loudness, as the press had
+        CHECK(s.perf.levels == PadLevels::Velocity);
+        CHECK(s.perf.source == 3);           // pad 3's sample, not pad 9's own
+    }
+    REQUIRE(r.seq.eventCount(0) == 4);
+    for (uint16_t i = 0; i < 4; ++i) {
+        CHECK(r.seq.eventPerformance(0, i).levels == PadLevels::Velocity);
+        CHECK(r.seq.eventPerformance(0, i).source == 3);
+    }
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: stopped, note repeat under 16 levels rolls the source pad", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.sixteenLevels();
+    r.clock.setBpm(200.0f);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::ThirtySecond);   // 37.5 ms at 200 BPM
+    r.seq.noteIn(9, 110);
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(120)) {
+        r.seq.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    r.seq.noteOut(9);
+    REQUIRE(r.struck.size() >= 2);
+    for (const Struck& s : r.struck) {
+        CHECK(s.perf.levels == PadLevels::Velocity);
+        CHECK(s.perf.source == 3);
+    }
+}
+
+TEST_CASE("sequencer: note repeat finer than the quantise grid keeps one note a line", "[seq][noterepeat]") {
+    RepeatRig r;
+    REQUIRE(r.seq.quantization() == Quantization::Sixteenth);          // the default
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::ThirtySecond);
+    r.seq.record();
+    r.run(kBlock);
+    r.seq.noteIn(7, 110);
+    r.run(kBeat * 2 - kBlock);               // two beats of 1/32: sixteen hits heard
+    r.seq.noteOut(7);
+    r.run(kBlock);
+    CHECK(r.struck.size() == 15);            // every repeat still sounds
+    CHECK(r.stacked() == 0);
+    CHECK(r.seq.eventCount(0) == 9);         // the sixteenths 0..8, once each
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a triplet note repeat under a straight quantise stacks nothing", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::SixteenthTriplet);
+    r.seq.record();
+    r.run(kBlock);
+    r.seq.noteIn(7, 110);
+    r.run(kBeat * 2 - kBlock);
+    r.seq.noteOut(7);
+    r.run(kBlock);
+    CHECK(r.stacked() == 0);
+    CHECK(r.seq.eventCount(0) == 8);
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a roll held round the loop is not recorded a second time", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Eighth);
+    r.seq.record();
+    r.run(kBlock);
+    r.seq.noteIn(7, 110);
+    r.run(r.loop(1) * 2 - kBlock * 2);       // two passes: the second one is an overdub
+    r.seq.noteOut(7);
+    r.run(kBlock);
+    CHECK(r.stacked() == 0);
+    CHECK(r.seq.eventCount(0) == 8);
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: an overdubbed roll leaves the pad's own notes single, a Record one replaces them", "[seq][noterepeat]") {
+    for (const bool dub : {true, false}) {
+        RepeatRig r;
+        REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat, 7, 100));        // beat two
+        r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Sixteenth);
+        if (dub) r.seq.overdub(); else r.seq.record();
+        r.run(kBlock);
+        r.seq.noteIn(7, 110);
+        r.run(kBeat * 2 - kBlock);
+        r.seq.noteOut(7);
+        r.run(kBlock);
+        CHECK(r.at(kBeat, 7) == 1);
+        CHECK(r.stacked() == 0);
+        CHECK(r.seq.eventCount(0) == 8);
+        uint8_t vel = 0;
+        for (uint16_t i = 0; i < r.seq.eventCount(0); ++i) {
+            uint32_t p = 0; uint8_t pd = 0, v = 0;
+            r.seq.eventAt(0, i, p, pd, v);
+            if (p == kBeat) vel = v;
+        }
+        CHECK(vel == (dub ? 100 : 110));     // overdub keeps what was there, Record takes the new one
+        r.seq.stop();
+    }
+}
+
+TEST_CASE("sequencer: ERASE held, a pad held takes its notes out and rolls nothing", "[seq][noterepeat]") {
+    RepeatRig r;
+    for (uint32_t b = 0; b < 4; ++b) REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat * b, 7, 100));
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Sixteenth);
+    r.seq.overdub();
+    r.run(kBlock);
+    r.struck.clear();
+    r.seq.setErasing(true);
+    r.seq.noteIn(7, 100);
+    r.run(kBeat / 2);
+    CHECK(r.seq.eventCount(0) == 0);
+    CHECK(r.struck.empty());
+    /* ERASE let go a moment before the pad: that press stays an erase. */
+    r.seq.setErasing(false);
+    r.run(kBeat / 2);
+    CHECK(r.seq.eventCount(0) == 0);
+    CHECK(r.struck.empty());
+    r.seq.noteOut(7);
+    /* The next press is a roll again. */
+    r.seq.noteIn(7, 100);
+    r.run(kBeat);
+    r.seq.noteOut(7);
+    r.run(kBlock);
+    CHECK(r.struck.size() >= 3);
+    CHECK(r.seq.eventCount(0) >= 4);
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: note repeat sounds on the scene's route, where its notes play back", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.seq.setSceneRoute(2);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Eighth);
+    r.seq.playback();
+    r.run(kBlock);
+    r.seq.noteIn(5, 100);
+    r.run(kBeat * 2);
+    r.seq.noteOut(5);
+    r.run(kBlock);
+    REQUIRE(r.struck.size() >= 3);
+    for (const Struck& s : r.struck) CHECK(s.route == 2);
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a pad whose release never came does not roll when note repeat is switched on", "[seq][noterepeat]") {
+    RepeatRig r;
+    r.seq.noteIn(5, 100);                    // an on-screen pad: pressed, no noteOut()
+    r.run(kBlock);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Sixteenth);
+    CHECK_FALSE(r.seq.noteRepeatActive());
+    r.seq.record();
+    r.run(r.loop(1));
+    CHECK(r.struck.empty());
+    CHECK(r.seq.eventCount(0) == 0);
+    /* Changing the rate while a pad rolls keeps it rolling. */
+    r.seq.noteIn(6, 100);
+    r.seq.setNoteRepeat(PatternSequencer::NoteRepeat::Eighth);
+    CHECK(r.seq.noteRepeatActive());
+    r.seq.noteOut(6);
+    r.seq.stop();
+}

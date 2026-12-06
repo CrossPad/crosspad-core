@@ -6,6 +6,37 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.50.1 — 2026-12-06
+
+### Fixed
+
+- Note repeat's repeats go through what a finger's hit goes through
+  (`PatternSequencer::fireRepeats()` / `fireRepeatsStopped()` struck and
+  recorded every repeat as a plain hit of the pad held):
+  - **16 levels.** A repeat carries the press's `PadPerformance` (kept beside
+    its velocity in `noteIn()`), so a roll on a level pad plays the source pad
+    at that level and the take keeps it. It played, and recorded, the held
+    pad's own sample.
+  - **Quantise.** A take keeps a repeat on its line of the quantise grid only
+    when this pad has no note there yet (in a Record pass: none written by
+    this pass). A rate finer than the grid (1/32 under the default 1/16) put
+    two notes on one line, 16 notes on 9 lines for two beats; a roll held
+    round the loop was recorded again on every pass. Every repeat still
+    sounds.
+  - **ERASE.** No repeat sounds or is recorded while ERASE is held, and a pad
+    pressed under ERASE stays an erase until it is pressed again. ERASE + pad
+    in DUB took the pad's notes out and wrote new ones in their place.
+  - Repeats sound on the scene's route (`sceneRoute()`), where the notes they
+    record play back, not always on route 0.
+- `setNoteRepeat()` from `Off` to a rate forgets the pads held so far: only a
+  press made from then on repeats. A press whose release never reached
+  `noteOut()` (the Sampler's on-screen pads: the platforms call `noteOut()` by
+  hand on three input paths) rolled on its own the next time note repeat was
+  switched on. With note repeat already on, such a press still rolls until the
+  pad is pressed and released on a path that does call `noteOut()`: releases
+  need a tap in `PadManager` like the presses have.
+  `tests/test_PatternSequencer.cpp` `[noterepeat]`.
+
 ## 2.50.0 — 2026-12-04
 
 ### Added
