@@ -8,8 +8,6 @@ are described in their `chore: X.Y.Z` commits.
 
 ## 2.51.0 — 2026-12-04
 
-(Numbered after release/2.50.0 (Sequences), which was open at the same time; rebase onto it before merging.)
-
 ### Added
 
 - Store shelves: `FwCategory` (`Music`, `Tools`, `Games`), `fwCategoryName()`
@@ -27,6 +25,23 @@ are described in their `chore: X.Y.Z` commits.
   `crosspad_generate_app_versions(... JSON <path>)` also writes
   `{"apps": {"<appId>": "<version>"}}` for the packaging tools.
   `tests/test_fw_store.cpp`.
+
+## 2.50.0 — 2026-12-04
+
+### Added
+
+- Note repeat in `PatternSequencer` (`NoteRepeat` in `SequencerTypes.hpp`:
+  `Off`, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T; `setNoteRepeat()` /
+  `noteRepeat()` on `ISequencerEngine` and `SequencerController`, default
+  no-ops). A pad held through the pad manager's input tap plays again on every
+  line of the rate: on the clock's grid while the transport runs, timed from
+  the press while it is stopped. Each repeat sounds half a line; under REC/DUB
+  it is a note of the take on its line, that long, and the press itself is
+  taken one line long. A grid line closer than
+  2/5 of a step to the press is skipped, so a press just before a line is not
+  a flam. `noteRepeatActive()` tells the platform's poll loop that a held pad
+  needs the fast poll while the transport is stopped.
+  `tests/test_PatternSequencer.cpp` `[noterepeat]`.
 
 ## 2.49.1 — 2026-12-03
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/sequencer/PatternSequencer.hpp"
 
+#include <chrono>
 #include <algorithm>
 
 namespace crosspad {
@@ -14,12 +15,23 @@ void PatternSequencer::noteIn(uint8_t pad, uint8_t velocity)
      * by the time poll() drains the ring the mode may have changed. */
     PadPerformance perf;
     if (perfSource_) perf = perfSource_(perfCtx_, pad, velocity);
+    /* Note repeat: which pads are held, how hard, where and when. */
+    if (pad < 16) {
+        repVel_[pad].store(velocity ? velocity : 1, std::memory_order_relaxed);
+        repPressPos_[pad].store(clock_ ? clock_->positionSamples() : 0, std::memory_order_relaxed);
+        repPressUs_[pad].store(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count(),
+                               std::memory_order_relaxed);
+        repPresses_[pad].fetch_add(1, std::memory_order_release);
+        repHeld_.fetch_or((uint16_t)(1u << pad), std::memory_order_release);
+    }
     /* A press with no force is not one: 0 is how the ring says release. */
     stamp(pad, velocity ? velocity : 1, perf.pack());
 }
 
 void PatternSequencer::noteOut(uint8_t pad)
 {
+    if (pad < 16) repHeld_.fetch_and((uint16_t)~(1u << pad), std::memory_order_release);
     stamp(pad, 0);
 }
 
@@ -153,8 +165,14 @@ void PatternSequencer::drainInput(uint32_t loop)
     const bool erasing = erasing_.load(std::memory_order_relaxed);
     const uint32_t grace = downbeatGrace();
 
-    /* A press recorded is held open until its release comes through. */
+    /* A press recorded is held open until its release comes through --
+     * under note repeat it is one line long: the repeats are the rest. */
     auto open = [this](uint8_t pad, uint32_t pos, uint32_t start, uint32_t at) {
+        const uint8_t per = repeatPerBeat(noteRepeat());
+        if (per && clock_) {
+            setLastLength(activeSeq_, pad, pos, clock_->samplesPerBeat() / per);
+            return;
+        }
         if (pad < 16) open_[pad] = Open{start, pos, activeSeq_, true, at};
     };
     /* A take onto the song keeps the hits where the song is, not in a scene. */
@@ -404,6 +422,7 @@ void PatternSequencer::pollLocked()
 
     if (state_ != SequencerState::Running || !clock_->running()) {
         lastPos_ = now;
+        fireRepeatsStopped();
         return;
     }
 
@@ -418,6 +437,16 @@ void PatternSequencer::pollLocked()
     /* Laid on a song cut into blocks, what sounds is the song's, counted by
      * the same clock: the scene's own pass below only keeps the books. */
     if (mapOn_) fireSong(elapsed, loop);
+    /* Note repeat on the same lines, recorded into what is taken. */
+    if (repeat_.load(std::memory_order_relaxed) && repHeld_.load(std::memory_order_acquire)) {
+        const bool taking = mode_ == SequencerMode::Record || mode_ == SequencerMode::Overdub;
+        if (now >= lastPos_) {
+            fireRepeats(lastPos_, now, loop, taking);
+        } else {
+            fireRepeats(lastPos_, loop, loop, taking);
+            fireRepeats(0, now, loop, taking);
+        }
+    }
     if (now >= lastPos_) {
         if (replacing) eraseWindow(lastPos_, now);
         if (!mapOn_) fireWindow(lastPos_, now, sceneRoute());
@@ -1239,6 +1268,104 @@ float PatternSequencer::sceneEventLength(uint8_t seq, uint16_t i) const
         }
     }
     return (float)len / (float)loop;
+}
+
+// ── Note repeat ────────────────────────────────────────────────────────────
+
+uint8_t PatternSequencer::repeatPerBeat(NoteRepeat r)
+{
+    switch (r) {
+        case NoteRepeat::Quarter:             return 1;
+        case NoteRepeat::Eighth:              return 2;
+        case NoteRepeat::EighthTriplet:       return 3;
+        case NoteRepeat::Sixteenth:           return 4;
+        case NoteRepeat::SixteenthTriplet:    return 6;
+        case NoteRepeat::ThirtySecond:        return 8;
+        case NoteRepeat::ThirtySecondTriplet: return 12;
+        default:                              return 0;
+    }
+}
+
+void PatternSequencer::setLastLength(uint8_t seq, uint8_t pad, uint32_t pos, uint32_t len)
+{
+    if (seq >= kNumSequences || !len) return;
+    for (uint16_t i = counts_[seq]; i-- > 0;) {
+        Event& e = events_[seq][i];
+        if (e.pad == pad && e.pos == pos && !e.len) {
+            e.len = len;
+            markDirty();
+            return;
+        }
+    }
+}
+
+/* Every line of the grid in [from, to) plays every held pad again -- half a
+ * line long -- except a pad's first line when it falls just after its press:
+ * the press was that hit, a second one there is a flam. A take records each
+ * repeat on its line. */
+void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bool taking)
+{
+    const uint8_t per = repeatPerBeat(noteRepeat());
+    const uint32_t spb = clock_ ? clock_->samplesPerBeat() : 0;
+    if (!per || spb < 2 || from >= to) return;
+    const uint32_t step = spb / per, gate = step / 2;
+    const uint16_t held = repHeld_.load(std::memory_order_acquire);
+    for (uint8_t pad = 0; pad < 16; ++pad) {
+        if (!(held & (1u << pad))) continue;
+        const uint32_t presses = repPresses_[pad].load(std::memory_order_acquire);
+        if (presses != repSeen_[pad]) {
+            repSeen_[pad] = presses;
+            repFirst_[pad] = true;
+        }
+    }
+    for (uint64_t k = ((uint64_t)from * per + spb - 1) / spb;; ++k) {
+        const uint32_t line = (uint32_t)(k * spb / per);
+        if (line >= to) break;
+        if (line < from) continue;
+        for (uint8_t pad = 0; pad < 16; ++pad) {
+            if (!(held & (1u << pad))) continue;
+            if (repFirst_[pad]) {
+                repFirst_[pad] = false;
+                const uint32_t at = repPressPos_[pad].load(std::memory_order_relaxed);
+                const uint32_t dist = line >= at ? line - at : line + loop - at;
+                if (dist < step * 2 / 5) continue;
+            }
+            const uint8_t vel = repVel_[pad].load(std::memory_order_relaxed);
+            strike(0, pad, vel, 0, gate, to - line);
+            if (taking && activeSeq_ < kNumSequences) {
+                const uint32_t at = quantise(line, loop);
+                addEvent(activeSeq_, at, pad, vel, 0);
+                setLastLength(activeSeq_, pad, at, gate);
+            }
+        }
+    }
+}
+
+/* Stopped, there is no clock to count lines on: each pad plays again every
+ * so many beats of the tempo from its press, released on the next poll. */
+void PatternSequencer::fireRepeatsStopped()
+{
+    const uint8_t per = repeatPerBeat(noteRepeat());
+    const uint16_t held = repHeld_.load(std::memory_order_acquire);
+    if (!per || !held || !clock_) return;
+    const float bpm = clock_->bpm();
+    if (bpm < 1.0f) return;
+    const int64_t interval = (int64_t)(60.0e6 / ((double)bpm * per));
+    const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (uint8_t pad = 0; pad < 16; ++pad) {
+        if (!(held & (1u << pad))) continue;
+        const uint32_t presses = repPresses_[pad].load(std::memory_order_acquire);
+        if (presses != repSeen_[pad]) {
+            repSeen_[pad] = presses;
+            repFirst_[pad] = false;
+            repNextUs_[pad] = repPressUs_[pad].load(std::memory_order_relaxed) + interval;
+        }
+        if (now < repNextUs_[pad]) continue;
+        strike(0, pad, repVel_[pad].load(std::memory_order_relaxed), 0, 0, 0);
+        repNextUs_[pad] += interval;
+        if (now - repNextUs_[pad] > interval) repNextUs_[pad] = now + interval;   // a poll that came late
+    }
 }
 
 } // namespace crosspad
