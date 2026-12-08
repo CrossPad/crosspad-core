@@ -11,7 +11,12 @@
 #       APPS     <dirs>       # app component/submodule dirs (registry ids)
 #       SHARED   <dirs>       # crosspad-core, crosspad-gui, ...
 #       MANIFEST <apps.json>  # optional; supplies the recorded ref per app id
+#       JSON     <path>       # optional; also writes {"apps": {"<appId>": "<version>"}}
 #   )
+#
+# An entry's version is `git describe --tags --always` of its directory with a
+# leading 'v' dropped ("0.24.3", "0.24.3-5-g3a9c689", a bare "791aef0" for an
+# untagged repo); "" when git fails or the directory is not its own repo.
 
 set(CROSSPAD_APP_VERSIONS_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
@@ -34,10 +39,11 @@ function(_crosspad_manifest_ref out_var manifest_text app_id)
     endif()
 endfunction()
 
-function(_crosspad_appver_entry out_var dir app_id manifest_text)
+function(_crosspad_appver_entry out_var out_version dir app_id manifest_text)
     set(_commit "unknown")
     set(_ref "")
     set(_dirty "false")
+    set(_version "")
 
     execute_process(COMMAND git rev-parse --short HEAD
                     WORKING_DIRECTORY "${dir}"
@@ -76,18 +82,28 @@ function(_crosspad_appver_entry out_var dir app_id manifest_text)
     # A directory that is not its own repository (an app kept in-tree rather
     # than as a submodule) resolves to the PARENT repo's commit. Say so, or the
     # reader compares that hash against the app repo and sees noise.
+    # The same goes for its version: a parent's tag is not the app's.
     if(NOT EXISTS "${dir}/.git")
         set(_ref "in-tree")
+    else()
+        execute_process(COMMAND git describe --tags --always
+                        WORKING_DIRECTORY "${dir}"
+                        OUTPUT_VARIABLE _out OUTPUT_STRIP_TRAILING_WHITESPACE
+                        ERROR_QUIET RESULT_VARIABLE _res)
+        if(_res EQUAL 0 AND _out MATCHES "^[0-9A-Za-z._+-]+$")
+            string(REGEX REPLACE "^v" "" _version "${_out}")
+        endif()
     endif()
 
     get_filename_component(_name "${dir}" NAME)
     set(${out_var}
-        "    { \"${_name}\", \"${app_id}\", \"${_commit}\", \"${_ref}\", ${_dirty} },\n"
+        "    { \"${_name}\", \"${app_id}\", \"${_commit}\", \"${_ref}\", ${_dirty}, \"${_version}\" },\n"
         PARENT_SCOPE)
+    set(${out_version} "${_version}" PARENT_SCOPE)
 endfunction()
 
 function(crosspad_generate_app_versions)
-    cmake_parse_arguments(CAV "" "OUTPUT;MANIFEST" "APPS;SHARED" ${ARGN})
+    cmake_parse_arguments(CAV "" "OUTPUT;MANIFEST;JSON" "APPS;SHARED" ${ARGN})
     if(NOT CAV_OUTPUT)
         message(FATAL_ERROR "crosspad_generate_app_versions: OUTPUT is required")
     endif()
@@ -100,9 +116,10 @@ function(crosspad_generate_app_versions)
     endif()
 
     set(_APPVER_ENTRIES "")
+    set(_json_apps "")
     foreach(_dir ${CAV_SHARED})
         if(IS_DIRECTORY "${_dir}")
-            _crosspad_appver_entry(_entry "${_dir}" "" "${_manifest}")
+            _crosspad_appver_entry(_entry _ver "${_dir}" "" "${_manifest}")
             string(APPEND _APPVER_ENTRIES "${_entry}")
         endif()
     endforeach()
@@ -112,9 +129,32 @@ function(crosspad_generate_app_versions)
         endif()
         get_filename_component(_name "${_dir}" NAME)
         string(REGEX REPLACE "^crosspad-" "" _app_id "${_name}")
-        _crosspad_appver_entry(_entry "${_dir}" "${_app_id}" "${_manifest}")
+        _crosspad_appver_entry(_entry _ver "${_dir}" "${_app_id}" "${_manifest}")
         string(APPEND _APPVER_ENTRIES "${_entry}")
+        if(NOT _app_id STREQUAL "" AND NOT _ver STREQUAL "")
+            if(NOT _json_apps STREQUAL "")
+                string(APPEND _json_apps ",")
+            endif()
+            string(APPEND _json_apps "\n    \"${_app_id}\": \"${_ver}\"")
+        endif()
     endforeach()
+
+    # The same versions for the packaging tools (tools/make_fw_package.py):
+    # {"apps": {"<appId>": "<version>"}}, rewritten only when it changes.
+    if(CAV_JSON)
+        if(_json_apps STREQUAL "")
+            set(_json "{\n  \"apps\": {}\n}\n")
+        else()
+            set(_json "{\n  \"apps\": {${_json_apps}\n  }\n}\n")
+        endif()
+        set(_old "")
+        if(EXISTS "${CAV_JSON}")
+            file(READ "${CAV_JSON}" _old)
+        endif()
+        if(NOT _old STREQUAL _json)
+            file(WRITE "${CAV_JSON}" "${_json}")
+        endif()
+    endif()
 
     # Re-run configure when a submodule moves, otherwise the baked-in inventory
     # keeps describing whatever was checked out the day the build dir was made.
