@@ -73,7 +73,7 @@ TEST_CASE("CrosspadSettings: out-of-range NVS values are clamped on load", "[set
 
     store.saveU8("cfg_display", "brightness", 0);
     settings->loadFrom(store);
-    REQUIRE(settings->LCDbrightness == 5);
+    REQUIRE(settings->LCDbrightness == crosspad::kLcdBrightnessMinPct);
 
     // In-range values pass through untouched.
     store.saveU8("cfg_display", "brightness", 42);

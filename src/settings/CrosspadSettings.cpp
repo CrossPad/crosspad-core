@@ -16,14 +16,13 @@ uint8_t readU8In(IKeyValueStore& store, const char* ns, const char* key,
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-constexpr uint8_t kLcdBrightnessMin = 5;    // Settings -> Display slider floor
-constexpr uint8_t kPercentMax       = 100;  // brightness and every volume field
+constexpr uint8_t kPercentMax = 100;  // brightness and every volume field
 
 } // namespace
 
 void CrosspadSettings::loadFrom(IKeyValueStore& store) {
     // Display
-    LCDbrightness     = readU8In(store, "cfg_display", "brightness", 100, kLcdBrightnessMin, kPercentMax);
+    LCDbrightness     = readU8In(store, "cfg_display", "brightness", 100, kLcdBrightnessMinPct, kLcdBrightnessMaxPct);
     themeColorIndex   = store.readU8("cfg_display", "theme_clr", 0);
     perfStatsFlags    = store.readU8("cfg_display", "perf_stats", 0);
     quickSettingsEnabled = store.readBool("cfg_display", "drawer_en", true);

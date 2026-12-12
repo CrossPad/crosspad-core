@@ -43,6 +43,30 @@ enum class TouchSensitivity : uint8_t { Low, Medium, High };
 /// is never sped up, whatever this says.
 enum class EncoderAccel : uint8_t { Off, Edit, Everywhere };
 
+/// The panel's floor, in percent, and the one place that number lives: the loader
+/// (`loadFrom`), the JSON import (`SettingsIo`) and both sliders (Settings -> Display and
+/// the quick-settings drawer, crosspad-gui) all read this constant, so they cannot drift.
+///
+/// It used to be 5, and 5 is inside the dead band. Measured on a v2 bench board on
+/// 2026-12-01 with platform-idf's `tools/panel_ladder.py` (webcam frames; panel rectangle
+/// over a same-frame desk reference, so the camera's gain and white balance cancel; and
+/// the contrast *inside* the panel rectangle as p95-p5 on a 32x32 area-averaged grid):
+///
+///   LCD %      100    60    40    25    18    12    10     8     5     3     0
+///   panel/desk .79   .55   .37   .25   .21   .17   .15   .12   .090  .089  .094
+///   spread    172   164   139   104    81    61    49    31    19    18    19
+///
+/// 5, 3 and 0 are indistinguishable from each other -- that spread of 18 is what an unlit
+/// panel looks like -- so a UI whose bottom end is 5 offers a screen that reads as broken.
+/// A human report said exactly that ("I set the brightness to zero in the menu and now it
+/// is pitch black"). 8 still shows content; 10 is chosen with a margin above the band, and
+/// it costs little: the panel is at a tenth of its drive either way. This is a floor on
+/// what a user can be left with, not on what the device may briefly show -- the boot
+/// splash's fade, the dim state's `min(8, ...)` cap and the forced-dark writes during
+/// soft-off all bypass it on purpose (platform-idf documents that).
+constexpr uint8_t kLcdBrightnessMinPct = 10;
+constexpr uint8_t kLcdBrightnessMaxPct = 100;
+
 class CrosspadSettings {
 public:
     static CrosspadSettings* getInstance() {

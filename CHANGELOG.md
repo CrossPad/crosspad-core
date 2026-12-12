@@ -6,6 +6,38 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.52.0 — 2026-12-12
+
+### Added
+
+- `kLcdBrightnessMinPct` / `kLcdBrightnessMaxPct` (`crosspad/settings/CrosspadSettings.hpp`):
+  the panel's floor as one shared constant, at **10** rather than the 5 it was. Measured on
+  a v2 bench board with platform-idf's `tools/panel_ladder.py` (webcam frames, panel over a
+  same-frame desk reference so the camera's gain cancels, plus p95-p5 inside the panel
+  rectangle): 5, 3 and 0 read the same (panel/desk 0.090 / 0.089 / 0.094) and the internal
+  spread collapses from 172 at 100 and 49 at 10 to 18-19 -- i.e. the bottom of the old
+  slider range is a screen nobody can read. That spread of 18 is what an unlit panel looks
+  like, so a UI that stops at 5 offers a device that appears broken.
+
+### Fixed
+
+- The two places that clamp the panel level **disagreed**: `loadFrom` enforced 5..100 while
+  `SettingsIo`'s import allowed 0..100, so an imported backup (or a hand-written one) could
+  put a value into RAM that the loader itself refuses to load — and the import applies
+  brightness live, so it reached the backlight immediately. Both now clamp to the shared
+  floor, so an old backup with `0` in it heals to the floor instead of dimming the panel to
+  nothing.
+
+### Notes
+
+- Nothing here stops the board from *briefly* showing darker: the boot splash's fade, the
+  dim state's `min(8, ...)` cap and the forced-dark writes before soft-off stay as they
+  are — the floor bounds what a user can be left with, not what a power transition may do.
+  platform-idf documents that split and applies the same floor at its own write path
+  (`IGuiPlatform::setLcdBrightness`) as defence in depth.
+- crosspad-gui's two slider ranges (`Settings -> Display`, the quick-settings drawer) are
+  still literals; moving them onto this constant is a crosspad-gui change of its own.
+
 ## 2.51.1 — 2026-12-11
 
 ### Fixed
