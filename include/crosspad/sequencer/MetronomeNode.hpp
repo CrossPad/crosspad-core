@@ -141,9 +141,17 @@ public:
 
     /// Samples since start, wrapped at the loop length. The recorder turns this
     /// into a grid position; the UI turns it into a moving bar.
+    ///
+    /// Always inside the loop. A loop made shorter under the playhead
+    /// (setBarCount(), a faster tempo) leaves the stored position past the new
+    /// end until the next block; that block plays on from the same beat of
+    /// the shorter loop, and a reader that comes first is told that place too
+    /// -- handed the stale one, the sequencer's poll took the whole pattern
+    /// for the stretch just played.
     uint32_t positionSamples() const {
-        return pending() ? cmdPos_.load(std::memory_order_relaxed)
-                         : posSamples_.load(std::memory_order_relaxed);
+        return inLoop(pending() ? cmdPos_.load(std::memory_order_relaxed)
+                                : posSamples_.load(std::memory_order_relaxed),
+                      loopSamples());
     }
     /// Samples rendered while running, count-in included. Never wraps at the
     /// loop and never resets on a start: only a difference of two readings
@@ -181,6 +189,10 @@ public:
         uint32_t pos = posSamples_.load(std::memory_order_relaxed);
         uint32_t cin = countInLeft_.load(std::memory_order_relaxed);
         takeCommand(pos, cin);
+        /* The loop got shorter since the last block (or since the position
+         * was posted): on from the same beat of what is left, which is what
+         * positionSamples() has been answering in the meantime. */
+        pos = inLoop(pos, loop);
         const uint32_t cinTotal = countInTotal_.load(std::memory_order_relaxed);
         const bool aud = audible_.load(std::memory_order_relaxed);
         const float lvl = level_.load(std::memory_order_relaxed);
@@ -243,6 +255,9 @@ private:
         cmdPos_.store(pos, std::memory_order_relaxed);
         cmdCountIn_.store(countIn, std::memory_order_relaxed);
         cmdSeq_.store(seq + 2, std::memory_order_release);
+    }
+    static uint32_t inLoop(uint32_t pos, uint32_t loop) {
+        return (loop && pos >= loop) ? pos % loop : pos;
     }
     bool pending() const {
         return cmdSeq_.load(std::memory_order_acquire) != appliedSeq_.load(std::memory_order_acquire);

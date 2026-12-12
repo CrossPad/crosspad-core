@@ -732,8 +732,22 @@ void PatternSequencer::applySceneBars(uint8_t seq, uint8_t bars)
     counts_[seq] = kept;
 
     if (seq == activeSeq_) {
+        /* A shorter loop with the playhead past its new end: the clock plays
+         * on from the same beat of what is left (MetronomeNode::
+         * positionSamples()), so the window the next poll fires has to start
+         * there as well. Left at the old place it is a window that never
+         * closes; put at zero it is every note from bar one to the playhead,
+         * struck in one poll. */
+        const uint32_t was = clock_->positionSamples();   // inside the old loop
         clock_->setBarCount(bars);
-        if (lastPos_ >= loop) lastPos_ = 0;
+        if (was >= loop) {
+            /* lastPos_ below the new end stays: the poll then sees the loop
+             * come round and still plays the stretch up to the end. */
+            if (lastPos_ >= loop) lastPos_ %= loop;
+            if (preBeatPos_ >= loop) preBeatPos_ %= loop;   // a count-in hands over there
+        } else if (lastPos_ >= loop) {
+            lastPos_ = 0;   // the old loop came round since the last poll
+        }
     }
 }
 
