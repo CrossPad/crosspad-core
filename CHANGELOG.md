@@ -38,6 +38,24 @@ are described in their `chore: X.Y.Z` commits.
 - crosspad-gui's two slider ranges (`Settings -> Display`, the quick-settings drawer) are
   still literals; moving them onto this constant is a crosspad-gui change of its own.
 
+## 2.51.1 — 2026-12-11
+
+### Fixed
+
+- Sequencer: a scene made shorter while it plays, with the playhead past the
+  new end (**/2**, **−**, the bars readout, `SEQ HALF`), could strike every
+  note of the shortened pattern in one poll. `applySceneBars()` put the
+  sequencer's window at zero while the clock kept its old position until the
+  next audio block; a poll that ran first fired everything from bar one to
+  the stale playhead (3 of 8 `SEQ HALF` on a board). The clock now never
+  reports a position outside its loop: `MetronomeNode::positionSamples()`
+  and the next `mix()` both fold it into the shorter loop, so the scene plays
+  on from the same beat (bar 3 beat 3 of four bars is bar 1 beat 3 of two)
+  instead of jumping to bar one off the bar line, and the click and the MIDI
+  clock keep their beat. A tempo raised under the playhead leaves the
+  position inside the loop the same way. `tests/test_PatternSequencer.cpp` `[bars]`,
+  `tests/test_MetronomeNode.cpp`.
+
 ## 2.51.0 — 2026-12-04
 
 ### Added
