@@ -74,6 +74,16 @@
         "arduino",
         "pc"
       ]
+    },
+    {
+      "name": "FEAT_USB_POWER_MONITOR",
+      "type": "bool",
+      "group": "ui",
+      "default": true,
+      "help": "Settings -> USB power (PCB r21): live chart of the USB power readings, OTG and source policy. Drop to save flash.",
+      "platforms": [
+        "esp-idf"
+      ]
     }
   ]
 }

@@ -46,3 +46,10 @@
 #ifndef FEAT_PERF_STATS
 #  define FEAT_PERF_STATS 1
 #endif
+
+// Settings -> USB power (PCB r21 boards; the entry shows only where the STM
+// reports one): a live chart of VBUS / OTG current / pad supply with the OTG
+// and source-policy controls. Platform-specific (ESP-IDF); drop to save flash.
+#ifndef FEAT_USB_POWER_MONITOR
+#  define FEAT_USB_POWER_MONITOR 1
+#endif
