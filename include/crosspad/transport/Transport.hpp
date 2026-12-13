@@ -190,6 +190,21 @@ bool  transportTempoFromHost();
 /// The platform's MIDI clock, each time the source of its tempo changes.
 void  transportSetTempoFromHost(bool host);
 
+/// What a board that follows another CrossPad's clock asks that board for.
+enum class TransportRequest : uint8_t { Tempo, Play, Stop };
+/// Where those requests go. @p bpm is set for Tempo only.
+using TransportRequestSink = void (*)(TransportRequest req, float bpm);
+/// The platform sets it while the host whose clock it follows is a CrossPad
+/// that takes requests, and clears it when that host goes quiet. With it set
+/// and the tempo from the host, transportSetTempo() asks the host instead of
+/// moving the local clock (the host's next ticks bring the new tempo back),
+/// and transportPlay() / transportStop() ask the host besides acting here, so
+/// both boards start and stop together. Called from any task.
+void  transportSetRequestSink(TransportRequestSink sink);
+/// True while the tempo comes from a host that takes requests: a tempo
+/// control may edit then, transportTempoFromHost() notwithstanding.
+bool  transportTempoRequestable();
+
 /// The metronome: the click of the clock the tempo lives on, heard whenever
 /// something plays on it -- a pattern, a song with its seq. One switch, the
 /// player's; no transport command flips it. A count-in counts either way.

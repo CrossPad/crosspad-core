@@ -176,6 +176,61 @@ TEST_CASE("Transport tempo is the sequencer's, clamped, and follows the host fla
     REQUIRE(crosspad::transportTempo() == 0.0f);
 }
 
+namespace {
+crosspad::TransportRequest g_req[8];
+float g_reqBpm[8];
+int g_reqs = 0;
+void recordRequest(crosspad::TransportRequest r, float bpm) {
+    if (g_reqs < 8) { g_req[g_reqs] = r; g_reqBpm[g_reqs] = bpm; }
+    ++g_reqs;
+}
+} // namespace
+
+TEST_CASE("Transport asks a leading CrossPad for tempo and PLAY/STOP while it follows one",
+          "[transport][tempo][peer]") {
+    using crosspad::TransportRequest;
+    crosspad::SequencerController ctrl;
+    crosspad::getPlatformServices().sequencer = &ctrl;
+    Fake seq("PATTERN", kAll);
+    crosspad::transportClaim(&seq);
+    crosspad::transportSetTempo(100.0f);
+    g_reqs = 0;
+
+    /* A sink but the tempo is the board's own: nothing is asked. */
+    crosspad::transportSetRequestSink(recordRequest);
+    REQUIRE_FALSE(crosspad::transportTempoRequestable());
+    crosspad::transportPlay();
+    crosspad::transportStop();
+    REQUIRE(g_reqs == 0);
+
+    /* Following the leader: the tempo goes to it, clamped, and the local clock waits
+     * for the leader's ticks; PLAY and STOP act here and go to it too. */
+    crosspad::transportSetTempoFromHost(true);
+    REQUIRE(crosspad::transportTempoRequestable());
+    crosspad::transportSetTempo(500.0f);
+    crosspad::transportCommitTempo();
+    REQUIRE(crosspad::transportTempo() == 100.0f);
+    crosspad::transportPlay();
+    crosspad::transportStop();
+    REQUIRE(g_reqs == 3);
+    CHECK(g_req[0] == TransportRequest::Tempo);
+    CHECK(g_reqBpm[0] == crosspad::kTransportTempoMax);
+    CHECK(g_req[1] == TransportRequest::Play);
+    CHECK(g_req[2] == TransportRequest::Stop);
+    CHECK(seq.plays == 2);
+    CHECK(seq.stops == 2);
+
+    /* A host that takes no requests (a DAW): the sink is cleared, nothing is asked. */
+    crosspad::transportSetRequestSink(nullptr);
+    REQUIRE_FALSE(crosspad::transportTempoRequestable());
+    crosspad::transportPlay();
+    REQUIRE(g_reqs == 3);
+
+    crosspad::transportSetTempoFromHost(false);
+    crosspad::transportClaim(nullptr);
+    crosspad::getPlatformServices().sequencer = nullptr;
+}
+
 TEST_CASE("Transport metronome is one switch no command flips", "[transport][click]") {
     crosspad::SequencerController ctrl;
     crosspad::getPlatformServices().sequencer = &ctrl;
