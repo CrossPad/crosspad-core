@@ -6,6 +6,22 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.54.0 — 2026-12-13
+
+### Added
+
+- `FEAT_USB_POWER_MONITOR` (default 1, ESP-IDF): the platform's Settings -> USB power
+  panel (PCB r21 power readings on a chart). Schema entry, `Configuration.h` block and
+  a 0/1 `SanityCheck.h` guard; a kit profile switches it off with `false`.
+
+## 2.53.0 — 2026-12-13
+
+### Added
+
+- STM register map 0x0013 (PCB r21): `REG_PWR_ILM_STM/ESP`, `REG_PWR_KEYS_MV`,
+  `REG_PWR_USB_FLT`, `REG_PWR_USB_FLT_N`, `REG_PWR_OTG`, `REG_POWER_LEN` 0x35,
+  and `REG_CTL_USB_OTG`. `STM32_PROTO_VERSION` is 0x0013.
+
 ## 2.52.0 — 2026-12-12
 
 ### Added

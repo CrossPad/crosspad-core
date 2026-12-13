@@ -22,3 +22,6 @@
 #if (FEAT_PERF_STATS != 0) && (FEAT_PERF_STATS != 1)
 #  error "FEAT_PERF_STATS must be 0 or 1"
 #endif
+#if (FEAT_USB_POWER_MONITOR != 0) && (FEAT_USB_POWER_MONITOR != 1)
+#  error "FEAT_USB_POWER_MONITOR must be 0 or 1"
+#endif

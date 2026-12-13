@@ -46,9 +46,12 @@ extern "C" {
  * active/qualified flags. Bumped 2026-08-28 to 0x000C for the link-watchdog
  * reset telemetry (REG_ESP_RST_WD_*). Bumped 2026-10-17 to 0x0011 for the
  * adaptive hit window (REG_CTL_BTN_HIT_*, STM 1.12). Bumped 2026-10-25 to
- * 0x0012 for TRS MIDI OUT (REG_CTL_MIDI_*, STM 1.14). Keep in sync with
+ * 0x0012 for TRS MIDI OUT (REG_CTL_MIDI_*, STM 1.14). Bumped 2026-12-13 to
+ * 0x0013 for the PCB r21 power telemetry (REG_PWR_ILM_*, KEYS_MV, USB_FLT*,
+ * OTG), REG_CTL_USB_OTG, REG_CTL_USB_HOST and the REG_HOST_* USB host
+ * block. Keep in sync with
  * CrossPad_STM32_r20 app/inc/reg_map.h. */
-#define STM32_PROTO_VERSION         0x0012
+#define STM32_PROTO_VERSION         0x0013
 
 /* Block bases. */
 #define REG_IDENTITY_BASE           0x0000
@@ -61,6 +64,7 @@ extern "C" {
 #define REG_MAPPING_BASE            0x0700
 #define REG_PAD_CFG_BASE            0x0800
 #define REG_ESP_RST_BASE            0x0900
+#define REG_HOST_BASE               0x0B00
 #define REG_DEBUG_BASE              0x1000
 
 /* ESP reset-reason counters (RO snapshot). One big-endian uint16 per reason
@@ -176,7 +180,21 @@ extern "C" {
 #define REG_PWR_R0_MOHM_LO          (REG_POWER_BASE   + 0x28)
 #define REG_PWR_IBAT_HI             (REG_POWER_BASE   + 0x29)  /* signed mA, + = discharge, BE */
 #define REG_PWR_IBAT_LO             (REG_POWER_BASE   + 0x2A)
-#define REG_POWER_LEN               0x2B
+/* PCB r21 power telemetry (0xFFFF / 0 on r20, which cannot measure them).
+ * ILM: current a USB port's eFuse passes OUT of the board (OTG), mA, BE —
+ * charging current flows the other way and reads ~0. KEYS_MV: the pad and
+ * jack-ladder supply (2500 mV nominal; 2500 - KEYS_MV is the buffer's drop). */
+#define REG_PWR_ILM_STM_HI          (REG_POWER_BASE   + 0x2B)
+#define REG_PWR_ILM_STM_LO          (REG_POWER_BASE   + 0x2C)
+#define REG_PWR_ILM_ESP_HI          (REG_POWER_BASE   + 0x2D)
+#define REG_PWR_ILM_ESP_LO          (REG_POWER_BASE   + 0x2E)
+#define REG_PWR_KEYS_MV_HI          (REG_POWER_BASE   + 0x2F)
+#define REG_PWR_KEYS_MV_LO          (REG_POWER_BASE   + 0x30)
+#define REG_PWR_USB_FLT             (REG_POWER_BASE   + 0x31)  /* b0 ~FLT low now, b2:1 last fault port (1 STM, 2 ESP, 3 unknown) */
+#define REG_PWR_USB_FLT_N_HI        (REG_POWER_BASE   + 0x32)  /* eFuse fault events since STM boot, BE */
+#define REG_PWR_USB_FLT_N_LO        (REG_POWER_BASE   + 0x33)
+#define REG_PWR_OTG                 (REG_POWER_BASE   + 0x34)  /* b1:0 port (enum charger_otg_port), b3:2 state, b7:4 last stop/refusal reason */
+#define REG_POWER_LEN               0x35   /* was 0x2B before the r21 telemetry */
 
 /* SOC_FLAGS bitmask helpers. */
 #define REG_SOC_FLAG_VALID          0x01
@@ -332,6 +350,12 @@ extern "C" {
 #define REG_CTL_MIDI_FLIP_B2        (REG_CONTROL_BASE + 0x59)  /* 0 = off; B0 commits */
 #define REG_CTL_MIDI_FLIP_B1        (REG_CONTROL_BASE + 0x5A)
 #define REG_CTL_MIDI_FLIP_B0        (REG_CONTROL_BASE + 0x5B)
+/* OTG out of a USB port (PCB r21): 0 off, 1 STM port, 2 ESP port. Reads back
+ * the port that is sourcing; REG_PWR_OTG says why a request did not take. */
+#define REG_CTL_USB_OTG             (REG_CONTROL_BASE + 0x5C)
+/* PCB r21 USB host on the STM port: 1 = enabled (default), 0 = the port never
+ * sources. Not persisted; writing 0 shuts a running host down. */
+#define REG_CTL_USB_HOST            (REG_CONTROL_BASE + 0x5D)
 #define MIDI_SEG_OFF                0
 #define MIDI_SEG_TRS_OUT            1   /* bytes queued for the jack */
 #define MIDI_SEG_TRS_IN             2   /* bytes received on MIDI IN */
@@ -339,6 +363,29 @@ extern "C" {
 #define MIDI_SEG_TO_USB             4   /* bytes the STM hands the host */
 #define MIDI_SEG_USB_OUT            5   /* bytes the host sent, before routing */
 #define MIDI_SEG_ESP_IN             6   /* bytes from the ESP, before routing */
+
+/* USB host state and CDC bridge (PCB r21; all zero on r20). RO unless noted. */
+#define REG_HOST_STATE              (REG_HOST_BASE + 0x00)  /* b0 host running, b1 enumerating or configured, b2 configured, b3 MIDI, b4 CDC, b7:5 port state (IDLE/PROBE/DEBOUNCE/POWER/HOST/TEARDOWN) */
+#define REG_HOST_CC                 (REG_HOST_BASE + 0x01)  /* b1:0 CC line with Rd (0 none, 1 CC1, 2 CC2), b3:2 partner (0 none, 1 Rd = a sink we power, 2 VBUS from a source), b4 passthrough (fed from the ESP port source; 0 = boost) */
+#define REG_HOST_VID_HI             (REG_HOST_BASE + 0x02)  /* hosted device VID/PID, BE */
+#define REG_HOST_VID_LO             (REG_HOST_BASE + 0x03)
+#define REG_HOST_PID_HI             (REG_HOST_BASE + 0x04)
+#define REG_HOST_PID_LO             (REG_HOST_BASE + 0x05)
+#define REG_HOST_ERR                (REG_HOST_BASE + 0x06)  /* last failed enumeration: 0 none, 1 reset, 2 desc8, 3 addr, 4 desc18, 5 cfg, 6 no class, 7 setcfg */
+#define REG_HOST_RX_N               (REG_HOST_BASE + 0x07)  /* CDC bytes waiting in REG_HOST_RX_WIN (0..64) */
+#define REG_HOST_RX_ACK             (REG_HOST_BASE + 0x08)  /* W: n = drop the first n bytes of the window. R: free room in the CDC TX ring (saturates at 255) */
+#define REG_HOST_MIDI_IN_HI         (REG_HOST_BASE + 0x09)  /* USB-MIDI event packets from / to the device since attach, BE, modulo 2^16 */
+#define REG_HOST_MIDI_IN_LO         (REG_HOST_BASE + 0x0A)
+#define REG_HOST_MIDI_OUT_HI        (REG_HOST_BASE + 0x0B)
+#define REG_HOST_MIDI_OUT_LO        (REG_HOST_BASE + 0x0C)
+#define REG_HOST_CDC_RX_HI          (REG_HOST_BASE + 0x0D)  /* CDC bytes from / to the device since attach, BE, modulo 2^16 */
+#define REG_HOST_CDC_RX_LO          (REG_HOST_BASE + 0x0E)
+#define REG_HOST_CDC_TX_HI          (REG_HOST_BASE + 0x0F)
+#define REG_HOST_CDC_TX_LO          (REG_HOST_BASE + 0x10)
+#define REG_HOST_RX_WIN             (REG_HOST_BASE + 0x11)  /* 64 bytes of CDC data from the device (read, then ack through REG_HOST_RX_ACK) */
+#define REG_HOST_TX_WIN             (REG_HOST_BASE + 0x51)  /* 64 bytes: any byte written here is queued to the device (CDC OUT) */
+#define REG_HOST_WIN_LEN            64U
+#define REG_HOST_LEN_ALL            (0x51U + REG_HOST_WIN_LEN)   /* block size: 0x0B00..0x0B90 */
 
 /* Command (WO trigger — write any byte to fire). */
 #define REG_CMD_DFU                 (REG_COMMAND_BASE + 0x00)
