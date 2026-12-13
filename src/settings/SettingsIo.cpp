@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/settings/SettingsIo.hpp"
+#include "crosspad/midi/MidiClock.hpp"
 
 #include <ArduinoJson.h>
 #include <cstdio>
@@ -142,6 +143,8 @@ SettingsIoResult settingsExportAll(const CrosspadSettings& s, const char* path) 
     out["usbAudioPreset"] = s.usbAudioPreset;
     out["usbAudioGainDb"] = s.usbAudioGainDb;
     out["recorderAutoTrim"] = s.recorderAutoTrim;
+    out["midiClockSource"] = s.midiClockSource;
+    out["midiClockFallback"] = s.midiClockFallback;
     out["Kit"] = s.Kit;
 
     return writeDoc(doc, path);
@@ -203,6 +206,10 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
     /* A file written before this key keeps whatever the unit has, which for an
      * unprovisioned one is the load()'s false -- no version bump needed. */
     tmp->recorderAutoTrim = in["recorderAutoTrim"] | tmp->recorderAutoTrim;
+    tmp->midiClockSource = (uint8_t)jsonInt(in["midiClockSource"], tmp->midiClockSource,
+                                            0, MidiClock::kModeCount - 1);
+    tmp->midiClockFallback = (uint8_t)jsonInt(in["midiClockFallback"], tmp->midiClockFallback,
+                                              0, MidiClock::kFallbackCount - 1);
     tmp->Kit = (uint8_t)jsonInt(in["Kit"], tmp->Kit, 0, 255);
 
     s = *tmp;

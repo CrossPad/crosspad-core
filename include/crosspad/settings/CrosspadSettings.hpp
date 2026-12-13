@@ -132,6 +132,14 @@ public:
     /// player sets it once and expects every take after it to arrive trimmed,
     /// reboots included.
     bool recorderAutoTrim;
+    /// Settings -> MIDI -> Clock Source: which input may drive the MIDI clock,
+    /// a MidiClock::Mode (0 Auto, 1 Internal, 2 USB, 3 MIDI In, 4 BLE). Global,
+    /// not per kit: it describes the rig the device sits in, not a song.
+    uint8_t midiClockSource;
+    /// Settings -> MIDI -> Clock Fallback: index into MidiClock::kFallbackUs,
+    /// how long an external clock may stay silent before the device runs its
+    /// own (the last one is Never). 0 = 1 s, what the clock always did.
+    uint8_t midiClockFallback;
 
 private:
     static inline CrosspadSettings* instance = nullptr;
@@ -157,6 +165,8 @@ private:
         usbAudioPreset = 0;        // built-in microphones
         usbAudioGainDb = 0;        // unity; the bus is what the speakers get
         recorderAutoTrim = false;  // the ends, as the Recorder has always opened
+        midiClockSource = 0;       // Auto: follow the USB host, else run its own clock
+        midiClockFallback = 0;     // 1 s
         Kit = 0;
         masterFX = AudioSettings();
         previewAudio = AudioSettings();
