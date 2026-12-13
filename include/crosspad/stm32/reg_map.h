@@ -46,9 +46,11 @@ extern "C" {
  * active/qualified flags. Bumped 2026-08-28 to 0x000C for the link-watchdog
  * reset telemetry (REG_ESP_RST_WD_*). Bumped 2026-10-17 to 0x0011 for the
  * adaptive hit window (REG_CTL_BTN_HIT_*, STM 1.12). Bumped 2026-10-25 to
- * 0x0012 for TRS MIDI OUT (REG_CTL_MIDI_*, STM 1.14). Keep in sync with
+ * 0x0012 for TRS MIDI OUT (REG_CTL_MIDI_*, STM 1.14). Bumped 2026-12-13 to
+ * 0x0013 for the PCB r21 power telemetry (REG_PWR_ILM_*, KEYS_MV, USB_FLT*,
+ * OTG) and REG_CTL_USB_OTG. Keep in sync with
  * CrossPad_STM32_r20 app/inc/reg_map.h. */
-#define STM32_PROTO_VERSION         0x0012
+#define STM32_PROTO_VERSION         0x0013
 
 /* Block bases. */
 #define REG_IDENTITY_BASE           0x0000
@@ -176,7 +178,21 @@ extern "C" {
 #define REG_PWR_R0_MOHM_LO          (REG_POWER_BASE   + 0x28)
 #define REG_PWR_IBAT_HI             (REG_POWER_BASE   + 0x29)  /* signed mA, + = discharge, BE */
 #define REG_PWR_IBAT_LO             (REG_POWER_BASE   + 0x2A)
-#define REG_POWER_LEN               0x2B
+/* PCB r21 power telemetry (0xFFFF / 0 on r20, which cannot measure them).
+ * ILM: current a USB port's eFuse passes OUT of the board (OTG), mA, BE —
+ * charging current flows the other way and reads ~0. KEYS_MV: the pad and
+ * jack-ladder supply (2500 mV nominal; 2500 - KEYS_MV is the buffer's drop). */
+#define REG_PWR_ILM_STM_HI          (REG_POWER_BASE   + 0x2B)
+#define REG_PWR_ILM_STM_LO          (REG_POWER_BASE   + 0x2C)
+#define REG_PWR_ILM_ESP_HI          (REG_POWER_BASE   + 0x2D)
+#define REG_PWR_ILM_ESP_LO          (REG_POWER_BASE   + 0x2E)
+#define REG_PWR_KEYS_MV_HI          (REG_POWER_BASE   + 0x2F)
+#define REG_PWR_KEYS_MV_LO          (REG_POWER_BASE   + 0x30)
+#define REG_PWR_USB_FLT             (REG_POWER_BASE   + 0x31)  /* b0 ~FLT low now, b2:1 last fault port (1 STM, 2 ESP, 3 unknown) */
+#define REG_PWR_USB_FLT_N_HI        (REG_POWER_BASE   + 0x32)  /* eFuse fault events since STM boot, BE */
+#define REG_PWR_USB_FLT_N_LO        (REG_POWER_BASE   + 0x33)
+#define REG_PWR_OTG                 (REG_POWER_BASE   + 0x34)  /* b1:0 port (enum charger_otg_port), b3:2 state, b7:4 last stop/refusal reason */
+#define REG_POWER_LEN               0x35   /* was 0x2B before the r21 telemetry */
 
 /* SOC_FLAGS bitmask helpers. */
 #define REG_SOC_FLAG_VALID          0x01
@@ -332,6 +348,9 @@ extern "C" {
 #define REG_CTL_MIDI_FLIP_B2        (REG_CONTROL_BASE + 0x59)  /* 0 = off; B0 commits */
 #define REG_CTL_MIDI_FLIP_B1        (REG_CONTROL_BASE + 0x5A)
 #define REG_CTL_MIDI_FLIP_B0        (REG_CONTROL_BASE + 0x5B)
+/* OTG out of a USB port (PCB r21): 0 off, 1 STM port, 2 ESP port. Reads back
+ * the port that is sourcing; REG_PWR_OTG says why a request did not take. */
+#define REG_CTL_USB_OTG             (REG_CONTROL_BASE + 0x5C)
 #define MIDI_SEG_OFF                0
 #define MIDI_SEG_TRS_OUT            1   /* bytes queued for the jack */
 #define MIDI_SEG_TRS_IN             2   /* bytes received on MIDI IN */
