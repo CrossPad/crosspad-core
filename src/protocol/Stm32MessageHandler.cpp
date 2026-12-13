@@ -64,6 +64,40 @@ void Stm32MessageHandler::handleMessage(const uint8_t* data, unsigned size) {
         padManager_->handlePadTouch(data[3], data[4] != 0);
         break;
 
+    case CROSSPAD_CMD_MOUSE: {
+        // [F0 7D 23 flags xh xl yh yl steps F7]: the wheel turns the encoder,
+        // the rest is the platform's (a cursor, the left button as a finger).
+        if (size < 10) break;
+        int steps = data[8] & 0x7F;
+        if (steps & 0x40) steps -= 0x80;
+        if (steps) {
+            encoderSteps_.fetch_add(steps);
+            encoderDetent_.fetch_add(steps);
+        }
+        if (mouseCb_) {
+            mouseCb_((data[3] & 0x01) != 0, (data[3] & 0x02) != 0, (data[3] & 0x04) != 0,
+                     (uint16_t)((data[4] << 7) | data[5]), (uint16_t)((data[6] << 7) | data[7]));
+        }
+        break;
+    }
+
+    case CROSSPAD_CMD_USB_HOST_NOTICE:
+        if (size >= 5 && usbHostNoticeCb_) usbHostNoticeCb_(data[3]);
+        break;
+
+    case CROSSPAD_CMD_KEY:
+        if (size >= 6 && keyCb_) keyCb_((uint16_t)((data[3] << 7) | data[4]));
+        break;
+
+    case CROSSPAD_CMD_KEY_PAD:
+        if (size >= 6 && data[3] < 16 && keyPadCb_) keyPadCb_(data[3], data[4] != 0);
+        break;
+
+    case CROSSPAD_CMD_PEER_TRANSPORT:
+        if (size >= 7 && data[3] <= CROSSPAD_PEER_LEADER && !((data[4] | data[5]) & 0x80) && peerTransportCb_)
+            peerTransportCb_(data[3], (uint16_t)((data[4] << 7) | data[5]));
+        break;
+
     case CROSSPAD_CMD_BUTTONS_ANALOG:
         // Decoded, not yet dispatched.
         break;

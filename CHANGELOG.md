@@ -6,6 +6,30 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.55.0 — 2026-12-13
+
+### Added
+
+- `CROSSPAD_CMD_MOUSE` (0x23): a USB mouse on the STM port (PCB r21). Its wheel is added
+  to the encoder steps; `Stm32MessageHandler::setMouseCallback()` gets whether one is
+  attached, the left and middle buttons and the cursor position the STM keeps.
+- `CROSSPAD_CMD_KEY` (0x25): a key typed on a USB keyboard on the STM port, already
+  translated there (ASCII, an LVGL key code or a Unicode code point);
+  `setKeyCallback()`.
+- `CROSSPAD_CMD_KEY_PAD` (0x26): a key of the keyboard's 4x4 block (1-4, Q-R, A-F, Z-V;
+  Z is pad 0) went down or up, for playing the pads from the keyboard;
+  `setKeyPadCallback()`.
+- `CROSSPAD_CMD_USB_HOST_NOTICE` (0x24) with `CROSSPAD_USB_HOST_NOTICE_AUDIO`: the device
+  on the STM port streams audio, which that port does not carry;
+  `setUsbHostNoticeCallback()`.
+- `CROSSPAD_CMD_PEER_TRANSPORT` (0x27, `CROSSPAD_PEER_*`): two CrossPads, one on the
+  other's STM port. The board whose clock the other follows announces itself once a
+  second; the follower sends it tempo, PLAY and STOP requests;
+  `setPeerTransportCallback()`.
+- `transportSetRequestSink()` / `transportTempoRequestable()`: while the tempo comes from
+  a host that takes requests, `transportSetTempo()` asks the host instead of moving the
+  local clock, and `transportPlay()` / `transportStop()` ask it besides acting here.
+
 ## 2.54.0 — 2026-12-13
 
 ### Added

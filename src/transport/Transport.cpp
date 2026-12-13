@@ -23,6 +23,14 @@ std::atomic<ITransportTarget*> s_home{nullptr};
 std::atomic<bool> s_tempoFromHost{false};
 /* The last tempo asked for, which a commit hands the song. */
 std::atomic<float> s_pendingTempo{0.0f};
+std::atomic<TransportRequestSink> s_requestSink{nullptr};
+
+/* The sink, while the tempo comes from a host that takes requests. */
+TransportRequestSink requestSink()
+{
+    return s_tempoFromHost.load(std::memory_order_relaxed) ? s_requestSink.load(std::memory_order_acquire)
+                                                           : nullptr;
+}
 
 bool can(ITransportTarget* t, uint8_t bit)
 {
@@ -71,12 +79,14 @@ void transportPlay()
 {
     ITransportTarget* t = transportTarget();
     if (can(t, kTransportCanPlay)) t->play();
+    if (TransportRequestSink sink = requestSink()) sink(TransportRequest::Play, 0.0f);
 }
 
 void transportStop()
 {
     ITransportTarget* t = transportTarget();
     if (can(t, kTransportCanStop)) t->stop();
+    if (TransportRequestSink sink = requestSink()) sink(TransportRequest::Stop, 0.0f);
 }
 
 void transportRecord()
@@ -132,6 +142,10 @@ void transportSetTempo(float bpm)
 {
     if (bpm < kTransportTempoMin) bpm = kTransportTempoMin;
     if (bpm > kTransportTempoMax) bpm = kTransportTempoMax;
+    if (TransportRequestSink sink = requestSink()) {
+        sink(TransportRequest::Tempo, bpm);
+        return;
+    }
     s_pendingTempo.store(bpm);
     ISongEngine* se = getPlatformServices().songEngine;
     if (se && se->playing()) return;
@@ -160,6 +174,10 @@ void transportCommitTempo()
 bool transportTempoFromHost() { return s_tempoFromHost.load(std::memory_order_relaxed); }
 
 void transportSetTempoFromHost(bool host) { s_tempoFromHost.store(host, std::memory_order_relaxed); }
+
+void transportSetRequestSink(TransportRequestSink sink) { s_requestSink.store(sink, std::memory_order_release); }
+
+bool transportTempoRequestable() { return requestSink() != nullptr; }
 
 bool transportClick()
 {

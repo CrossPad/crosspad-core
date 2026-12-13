@@ -56,6 +56,29 @@ public:
     /// reports where a rev 2 STM has registers -- its PCB and protocol version.
     using VersionReplyCallback = std::function<void(uint8_t pcbRev, uint8_t apiVersion)>;
 
+    /// Callback for a USB mouse on the STM port (CROSSPAD_CMD_MOUSE): whether one is
+    /// attached, its left and middle buttons and the cursor in screen pixels. Every frame,
+    /// also the once-a-second ones that only say it is still there. Its wheel is not here:
+    /// it arrives as encoder steps (takeEncoderSteps()).
+    using MouseCallback = std::function<void(bool attached, bool left, bool middle, uint16_t x, uint16_t y)>;
+
+    /// Callback for a key typed on a USB keyboard on the STM port (CROSSPAD_CMD_KEY): a
+    /// printable ASCII character, an LVGL key code or a Unicode code point, once per press
+    /// and once per auto-repeat.
+    using KeyCallback = std::function<void(uint16_t code)>;
+
+    /// Callback for CROSSPAD_CMD_KEY_PAD: a key of the keyboard's 4x4 pad block (1-4, Q-R,
+    /// A-F, Z-V; Z is pad 0) went down or up. Positional, so any layout gives the same grid.
+    using KeyPadCallback = std::function<void(uint8_t pad, bool down)>;
+
+    /// Callback for CROSSPAD_CMD_PEER_TRANSPORT: a CROSSPAD_PEER_* message of another
+    /// CrossPad and its 14-bit value.
+    using PeerTransportCallback = std::function<void(uint8_t what, uint16_t value)>;
+
+    /// Callback for CROSSPAD_CMD_USB_HOST_NOTICE: a CROSSPAD_USB_HOST_NOTICE_* code about
+    /// the device on the STM port.
+    using UsbHostNoticeCallback = std::function<void(uint8_t code)>;
+
     Stm32MessageHandler() = default;
 
     /**
@@ -100,6 +123,31 @@ public:
      * @brief Set callback for the STM's version reply (platform-specific)
      */
     void setVersionReplyCallback(VersionReplyCallback cb) { versionReplyCb_ = std::move(cb); }
+
+    /**
+     * @brief Set callback for a USB mouse on the STM port (platform-specific)
+     */
+    void setMouseCallback(MouseCallback cb) { mouseCb_ = std::move(cb); }
+
+    /**
+     * @brief Set callback for notices about the device on the STM port (platform-specific)
+     */
+    void setUsbHostNoticeCallback(UsbHostNoticeCallback cb) { usbHostNoticeCb_ = std::move(cb); }
+
+    /**
+     * @brief Set callback for a key typed on a USB keyboard on the STM port (platform-specific)
+     */
+    void setKeyCallback(KeyCallback cb) { keyCb_ = std::move(cb); }
+
+    /**
+     * @brief Set callback for the keyboard's pad-block keys going down and up (platform-specific)
+     */
+    void setKeyPadCallback(KeyPadCallback cb) { keyPadCb_ = std::move(cb); }
+
+    /**
+     * @brief Set callback for another CrossPad's transport messages (platform-specific)
+     */
+    void setPeerTransportCallback(PeerTransportCallback cb) { peerTransportCb_ = std::move(cb); }
 
     /**
      * @brief Handle a raw SysEx message from STM32
@@ -168,6 +216,11 @@ private:
     CompanionCallback companionCb_;
     PadEdgeCallback padEdgeCb_;
     VersionReplyCallback versionReplyCb_;
+    MouseCallback mouseCb_;
+    UsbHostNoticeCallback usbHostNoticeCb_;
+    KeyCallback keyCb_;
+    KeyPadCallback keyPadCb_;
+    PeerTransportCallback peerTransportCb_;
     bool keyPresses_[16] = {};
 };
 
