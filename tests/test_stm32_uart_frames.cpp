@@ -219,10 +219,12 @@ TEST_CASE("a USB host notice reaches the platform", "[stm][usbhost]") {
     h.init(pads, status);
     int code = -1;
     h.setUsbHostNoticeCallback([&](uint8_t c) { code = c; });
-    const uint8_t f[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_USB_HOST_NOTICE,
-                         CROSSPAD_USB_HOST_NOTICE_AUDIO, CROSSPAD_SYSEX_END};
-    h.handleMessage(f, sizeof f);
-    CHECK(code == CROSSPAD_USB_HOST_NOTICE_AUDIO);
+    for (uint8_t sent : {CROSSPAD_USB_HOST_NOTICE_AUDIO, CROSSPAD_USB_HOST_NOTICE_ESP_ON, CROSSPAD_USB_HOST_NOTICE_ESP_OFF}) {
+        const uint8_t f[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_USB_HOST_NOTICE, sent,
+                             CROSSPAD_SYSEX_END};
+        h.handleMessage(f, sizeof f);
+        CHECK(code == sent);
+    }
 }
 
 TEST_CASE("a keyboard key reaches the platform as a 14-bit code", "[stm][key]") {

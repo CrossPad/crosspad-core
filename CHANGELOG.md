@@ -6,6 +6,16 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.56.0 — 2026-12-14
+
+### Added
+
+- `CROSSPAD_USB_HOST_NOTICE_ESP_ON` / `_ESP_OFF` (0x02 / 0x03 of `CROSSPAD_CMD_USB_HOST_NOTICE`):
+  on PCB r21 the STM powers a sink plugged into the ESP port from a 5 V source on the STM
+  port and tells the ESP to host it, and when it has gone.
+- `REG_PWR_ESP_PORT` (0x0235): the ESP port's source state machine. `REG_CTL_USB_HOST` is a
+  mask now, b0 the STM port, b1 the ESP port. `STM32_PROTO_VERSION` 0x0014 (STM 1.29).
+
 ## 2.55.0 — 2026-12-13
 
 ### Added
