@@ -6,6 +6,21 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## Unreleased
+
+### Added
+
+- `MidiClock` clock source: `Mode` (Auto, Internal, Usb, MidiIn, Ble), `Port`,
+  `setMode(mode, fallbackUs, now)`, `accepts(Port)`, `hostPort()` and the
+  `Waiting` source. A fixed mode follows only its port; Internal follows nothing.
+  The fallback (`kFallbackUs`, 1 s to 30 s or `kNever`) replaces the fixed 1 s
+  hand-back; with Never a fixed mode waits instead of generating. Auto behaves
+  as before (USB only, 1 s).
+- `hostTick/Start/Continue/Stop` take the port (default Usb) and return whether
+  the byte was taken.
+- Settings: `midiClockSource`, `midiClockFallback` (NVS `cfg_midi_clk`, settings
+  export).
+
 ## 2.55.0 — 2026-12-13
 
 ### Added
