@@ -6,6 +6,19 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.57.0 — 2026-12-14
+
+### Added
+
+- `crosspad/input/HidHostInput.hpp`: a USB mouse and keyboard hosted by the board itself,
+  turned into the STM's own `CROSSPAD_CMD_MOUSE`, `CROSSPAD_CMD_KEY` and
+  `CROSSPAD_CMD_KEY_PAD` frames, which the platform hands to
+  `Stm32MessageHandler::handleMessage()`. It covers the report-descriptor parse, the
+  cursor, the wheel, key translation (US and Polish AltGr), auto-repeat and the pad block.
+  `backHeld()` reports the right button or Escape, the power button's bit. It is a port
+  of the STM firmware's `hid_mouse.c`, `hid_keyboard.c`, `mouse.c` and `keyboard.c`,
+  with their test cases (`[hid]`).
+
 ## 2.56.0 — 2026-12-14
 
 ### Added
