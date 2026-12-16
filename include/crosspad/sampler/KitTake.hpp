@@ -52,6 +52,8 @@ struct TakePad {
     uint16_t hp = 0, lp = 0;
     bool     reverse = false;
     bool     cycle   = false;
+    bool     synth   = false;  ///< Pad::synth: no layers are copied, the engine synthesises
+    DrumSynthParams drum;      ///< Pad::drum
     uint8_t  firstLayer = 0;   ///< index into the owner's layer table
     uint8_t  layerCount = 0;
 

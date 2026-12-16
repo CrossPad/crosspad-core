@@ -6,6 +6,29 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.56.0 — 2026-12-16
+
+### Added
+
+- `synth/DrumSynth.hpp`: an analog-style drum voice -- oscillator (sine, triangle or
+  band-limited square) with a pitch envelope, white noise through a state-variable
+  filter (LP/BP/HP, stable at any setting), an exponential level envelope on each, a
+  clap's repeated noise strikes and a soft-clip drive. `DrumSynthParams` (hertz,
+  milliseconds, semitones, percent; ~24 bytes) with presets `Kick`, `Snare`,
+  `ClosedHat`, `OpenHat`, `Tom`, `Clap`; `DrumVoice` works its coefficients out when the
+  note starts and renders with multiplies and adds only.
+- A pad can play the drum synth instead of its samples: `Pad::synth` / `Pad::drum`, in
+  kit.json `"source": "synth"` and a `"synth": {"preset": "snare", ...}` block (any key
+  over the preset; the block is kept while the pad plays its samples). `TakePad` carries
+  them, copying no layers for a synth pad; `KitPad::synth` / `KitPad::drum` and
+  `KitPad::playable()`.
+- `SamplerEngine` plays a synth pad: no sample, no card, no pool; velocity, pad volume
+  and pan, PITCH and a hit's transpose (16 levels of pitch), choke groups, the pad's
+  retrigger, steals and a Hold pad's release apply as to a sample. A Loop synth pad
+  plays one-shots. A synth hit is not armed (`arm()` returns false) -- it starts in
+  `noteOn()`. Platforms copy `TakePad::synth`/`drum` into their `KitPad` and count a
+  pad as ready by `KitPad::playable()`.
+
 ## 2.55.0 — 2026-12-13
 
 ### Added
