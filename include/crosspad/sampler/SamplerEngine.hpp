@@ -70,6 +70,7 @@
 #include "crosspad/sampler/SampleStore.hpp"
 #include "crosspad/sampler/SamplerKit.hpp"
 #include "crosspad/sampler/StreamWindow.hpp"
+#include "crosspad/synth/DrumSynth.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -599,6 +600,11 @@ private:
          * reading this flag as "is streaming" made the streaming budget see
          * nothing at all. */
         bool wantStream = false;
+
+        /// A synth pad's hit (KitPad::synth): `drum` makes its frames, and
+        /// nothing above that reads a sample -- cursor, window, slot -- is used.
+        bool      synth = false;
+        DrumVoice drum;
     };
 
     /// What a note of one layer reads, decided before a voice is taken.
@@ -623,6 +629,11 @@ private:
     void   makeRoom(bool willStream);
     /// Everything but the level: the sample, the trim, pitch, envelope start.
     void   fill(Voice& v, const KitPad& kp, const Plan& p, uint8_t pad, int8_t transpose, uint8_t key);
+    /// fill() for a synth pad: the drum voice started, no sample bound.
+    void   fillSynth(Voice& v, const KitPad& kp, uint8_t pad, int8_t transpose, uint8_t key);
+    /// renderVoice() for a synth pad: the drum's frames under the engine's
+    /// own attack, steal fade and Hold release.
+    bool   renderSynth(Voice& v, float* out, uint32_t frames);
     /// The level, its age, and Playing -- the voice is heard from here.
     void   start(Voice& v, const KitPad& kp, uint8_t velocity);
     /// An Armed voice of @p touch, or nullptr.

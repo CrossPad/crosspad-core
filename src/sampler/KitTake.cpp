@@ -41,6 +41,8 @@ CROSSPAD_COLD void copyPad(const KitInfo& kit, const Pad& pad, TakePad& tp)
     tp.lp      = pad.lp;
     tp.reverse = pad.reverse;
     tp.cycle   = pad.cycle;
+    tp.synth   = pad.synth;
+    tp.drum    = pad.drum;
 }
 
 /// The pad's layers into @p layers[at..cap). @return layers written; the
@@ -49,6 +51,8 @@ CROSSPAD_COLD uint16_t copyLayers(const Pad& pad, TakeLayer* layers, uint16_t at
                                   uint16_t& dropped)
 {
     uint16_t n = 0;
+    /* A synth pad reads no file: its samples stay in the kit, not the take. */
+    if (pad.synth) return 0;
     const size_t count = pad.sampleCount < pad.samples.size() ? pad.sampleCount : pad.samples.size();
     for (size_t i = 0; i < count && i < KitPad::kMaxLayers; ++i) {
         if (at + n >= cap) { ++dropped; continue; }

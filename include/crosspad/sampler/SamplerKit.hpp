@@ -23,6 +23,8 @@
  * direction, not a step, and they belong in a later pass.
  */
 
+#include "crosspad/synth/DrumSynth.hpp"
+
 #include <cstdint>
 
 namespace crosspad {
@@ -70,6 +72,20 @@ struct KitPad {
     float pan   = 0.0f;        ///< -1 left .. +1 right, from pan 0..127
     int8_t semitones = 0;      ///< realtime, from `pitch`
     float  attackMs = -1.0f;   ///< the hit's fade-in; < 0 = SamplerEngine::Params::attackMs
+
+    /**
+     * @brief The pad is the drum synthesizer, not a sample.
+     *
+     * Its layers are not read: a hit starts a DrumVoice with `drum`, tuned by
+     * `semitones` and the hit's transpose, at `gain` and `pan` like any
+     * other. Mode: Hold releases it, Loop is played as a one-shot (a drum
+     * hit has no loop to go round). It never touches the card or the pool.
+     */
+    bool synth = false;
+    DrumSynthParams drum;
+
+    /// A hit on this pad makes a sound: it has a sample, or it is the synth.
+    bool playable() const { return synth || layerCount > 0; }
 };
 
 struct SamplerKit {
