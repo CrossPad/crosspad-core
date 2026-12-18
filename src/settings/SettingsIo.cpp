@@ -187,7 +187,9 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
                                           (int)kLcdBrightnessMinPct, (int)kLcdBrightnessMaxPct);
     tmp->themeColorIndex = (uint8_t)jsonInt(in["themeColorIndex"], tmp->themeColorIndex, 0, 255);
     tmp->perfStatsFlags = (uint8_t)jsonInt(in["perfStatsFlags"], tmp->perfStatsFlags, 0, 7);
-    tmp->RGBbrightness = (uint8_t)jsonInt(in["RGBbrightness"], tmp->RGBbrightness, 0, 100);
+    // 0..255, the range the LEDs dim over and the sliders set -- not the panel's percent.
+    tmp->RGBbrightness = (uint8_t)jsonInt(in["RGBbrightness"], tmp->RGBbrightness,
+                                          0, (int)kPadBrightnessMax);
     tmp->quickSettingsEnabled = in["quickSettingsEnabled"] | tmp->quickSettingsEnabled;
     tmp->launcherStyle = (LauncherStyle)jsonInt(in["launcherStyle"], (int)tmp->launcherStyle,
                                                 (int)LauncherStyle::Grid, (int)LauncherStyle::Pads);
