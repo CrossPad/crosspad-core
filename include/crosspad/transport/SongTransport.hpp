@@ -40,6 +40,12 @@ public:
     /// Locate: where the next PLAY starts. Arrange sets it from its
     /// selection, so choosing a block is choosing where the song plays from.
     void setStartBar(uint32_t bar) { hold(engine(), bar); }
+    /// A screen that starts the song its own way while it is up -- Arrange's
+    /// sequences grid and Song planner (live or song mode): PLAY from a stop
+    /// is the hook's when it returns true. nullptr gives PLAY back.
+    using PlayHook = bool (*)();
+    void setPlayHook(PlayHook hook) { playHook_ = hook; }
+
     /// Where the next PLAY starts, 0-based: the playhead while stopped.
     uint32_t startBar() const
     {
@@ -55,6 +61,7 @@ public:
         ISongEngine* se = engine();
         if (!se) return;
         if (arrangeAudioTake().recording()) { arrangeAudioTake().stop(); return; }
+        if (!se->playing() && playHook_ && playHook_()) return;
         if (se->playing()) {
             if (se->seqTake() != SyncTake::None) se->seqPunch(SyncTake::None);
             return;
@@ -198,6 +205,10 @@ public:
         if (!se) return p;
         /* Stopped, where the next PLAY starts. */
         double bars = se->playing() ? se->positionBars() : (double)startFrom(*se);
+        /* The sequences: bars into the one playing live, into the song in
+         * song mode. */
+        ISongEngine::SeqState st;
+        if (se->playing() && se->seqState(st) && st.mode) bars = st.mode == 1 ? st.seqBars : st.songBars;
         if (bars < 0.0) bars = 0.0;
         const uint32_t whole = (uint32_t)bars;
         const double frac = bars - (double)whole;
@@ -211,6 +222,7 @@ public:
     }
 
 private:
+    PlayHook playHook_ = nullptr;
     static ISongEngine* engine() { return getPlatformServices().songEngine; }
 
     /// Where PLAY and REC start: the held bar; while looping a region, the
