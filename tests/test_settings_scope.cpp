@@ -24,6 +24,24 @@ TEST_CASE("per-firmware import keeps shared settings", "[settings][scope]") {
     std::remove(path);
 }
 
+TEST_CASE("per-firmware import brings back pads set brighter than 100", "[settings][scope]") {
+    // What a switch to another firmware and back does: the settings are written
+    // out before the switch and read in at the first boot after the return.
+    CrosspadSettings& s = *CrosspadSettings::getInstance();
+    const uint8_t before = s.RGBbrightness;
+    const char* path = "scope_test_pad_brightness.json";
+
+    s.RGBbrightness = 200;
+    REQUIRE(settingsExportAll(s, path).ok);
+
+    s.RGBbrightness = 100;              // the other firmware's value
+    REQUIRE(settingsImportPerFirmware(s, path).ok);
+    CHECK((int)s.RGBbrightness == 200);
+
+    s.RGBbrightness = before;
+    std::remove(path);
+}
+
 TEST_CASE("a failed import changes nothing", "[settings][scope]") {
     CrosspadSettings& s = *CrosspadSettings::getInstance();
     s.themeColorIndex = 4;
