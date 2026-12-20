@@ -82,7 +82,7 @@ public:
     /// being loaded at another tempo or sample rate, and a position in samples
     /// does not -- so the file holds ticks and the conversion happens on the
     /// way in and out. 96 divides a sixteenth (24) and a triplet (32) exactly.
-    static constexpr uint16_t kPpq = 96;
+    static constexpr uint16_t kPpq = SequencerLimits::PPQ;
 
     void attach(MetronomeNode* clock) { clock_ = clock; }
     /// The controller mirrors transport state for the UI. It is the caller's
@@ -150,14 +150,50 @@ public:
     void setSwingPerBeat(uint8_t perBeat) override { setSceneSwing(activeSeq_, sceneSwing(activeSeq_), perBeat); }
     uint8_t swingPerBeat() const override { return sceneSwingPerBeat(activeSeq_); }
     /// Scene @p seq's swing: @p percent of the scale (clamped to kMaxSwing),
-    /// on the subdivision @p perBeat names (2 eighths, 4 sixteenths; any
-    /// other keeps the one it had). Saved with the scene (SequenceStore).
+    /// on the subdivision @p perBeat names (2 eighths, 4 sixteenths, 8
+    /// thirty-seconds; any other keeps the one it had). Saved with the scene
+    /// (SequenceStore).
     void setSceneSwing(uint8_t seq, uint8_t percent, uint8_t perBeat);
     uint8_t sceneSwing(uint8_t seq) const {
         return seq < kNumSequences ? swing_[seq].load(std::memory_order_relaxed) : 0;
     }
     uint8_t sceneSwingPerBeat(uint8_t seq) const {
-        return seq < kNumSequences && swingSixteenths_[seq].load(std::memory_order_relaxed) ? 4 : 2;
+        return seq < kNumSequences ? swingPerBeat_[seq].load(std::memory_order_relaxed) : 2;
+    }
+    /// The pads scene @p seq's swing moves (a bit a pad); the rest play
+    /// straight. Saved with the scene.
+    void setSceneSwingPads(uint8_t seq, uint16_t mask);
+    uint16_t sceneSwingPads(uint8_t seq) const {
+        return seq < kNumSequences ? swingPads_[seq].load(std::memory_order_relaxed) : 0xFFFF;
+    }
+    void setSwingPads(uint16_t mask) override { setSceneSwingPads(activeSeq_, mask); }
+    uint16_t swingPads() const override { return sceneSwingPads(activeSeq_); }
+
+    /// 100 puts a hit on its line; less keeps that share of how far off it was.
+    void setQuantizeStrength(uint8_t percent) override {
+        strength_.store(percent > 100 ? 100 : percent, std::memory_order_relaxed);
+    }
+    uint8_t quantizeStrength() const override { return strength_.load(std::memory_order_relaxed); }
+
+    /// Mute and solo are how the pattern is heard now, not part of it: kept
+    /// until the kit changes (resetScenes()), never saved.
+    void setPadMuted(uint8_t pad, bool muted) override {
+        if (pad >= 16) return;
+        if (muted) muted_.fetch_or((uint16_t)(1u << pad), std::memory_order_relaxed);
+        else       muted_.fetch_and((uint16_t)~(1u << pad), std::memory_order_relaxed);
+    }
+    bool padMuted(uint8_t pad) const override {
+        return pad < 16 && (muted_.load(std::memory_order_relaxed) >> pad) & 1u;
+    }
+    void setSoloPad(uint8_t pad) override {
+        solo_.store(pad < 16 ? pad : SequencerLimits::NO_SOLO, std::memory_order_relaxed);
+    }
+    uint8_t soloPad() const override { return solo_.load(std::memory_order_relaxed); }
+    /// Whether the scene's notes on @p pad are played: the soloed pad only,
+    /// or every pad not muted.
+    bool padAudible(uint8_t pad) const {
+        const uint8_t solo = soloPad();
+        return solo < 16 ? pad == solo : !padMuted(pad);
     }
     /// The scale is 0..100 and 100 is as far as a sampler's swing knob goes:
     /// the off-beat three quarters of the way through the pair. Past that it
@@ -239,6 +275,14 @@ public:
     /// what is under it quiet while the other track plays on.
     void setSongRoutesMuted(uint8_t mask) { mapMuted_.store(mask, std::memory_order_relaxed); }
     uint8_t songRoutesMuted() const { return mapMuted_.load(std::memory_order_relaxed); }
+    /// Notes of @p route (song samples) the song should have struck already:
+    /// a take's pass that landed -- with the map that holds it -- only after
+    /// the head had passed their place, as a REC's lap one lands just after
+    /// lap two began and its beat one went unheard until lap three. One no
+    /// more than @p window samples behind where the head was when the map
+    /// was last set is struck at the next poll, late; one at or past that
+    /// place is the map's to strike, one further behind waits a lap.
+    void strikePassed(uint8_t route, const std::vector<SongNote>& notes, uint32_t window);
 
     // ── A take onto the song (Arrange's REC and DUB) ──────────────────────
 
@@ -282,6 +326,8 @@ public:
     float clickLevel() const override { return clock_ ? clock_->level() : 0.0f; }
     void setClickDivision(uint8_t div) override { if (clock_) clock_->setDivision(div); }
     uint8_t clickDivision() const override { return clock_ ? clock_->division() : 1; }
+    void setClickSound(ClickSound c) override { if (clock_) clock_->setSound(c); }
+    ClickSound clickSound() const override { return clock_ ? clock_->sound() : ClickSound::Click; }
 
     // ── State, for the UI and HIL ─────────────────────────────────────────
 
@@ -370,6 +416,12 @@ public:
 
     /// How long event @p i is held, as a share of its scene; 0 for a hit.
     float sceneEventLength(uint8_t seq, uint16_t i) const override;
+    bool sceneNote(uint8_t seq, uint16_t i, uint32_t& ticks, uint32_t& lenTicks,
+                   uint8_t& pad, uint8_t& vel) const override;
+    int  addSceneNote(uint8_t seq, uint32_t ticks, uint8_t pad, uint8_t vel, uint32_t lenTicks) override;
+    bool removeSceneNote(uint8_t seq, uint16_t i) override;
+    bool setSceneNote(uint8_t seq, uint16_t i, uint32_t ticks, uint8_t vel, uint32_t lenTicks) override;
+
     /// The same in samples, for tests.
     uint32_t eventLength(uint8_t seq, uint16_t i) const {
         std::lock_guard<std::recursive_mutex> lock(editMutex_);
@@ -440,8 +492,9 @@ private:
     /// release (noteOut()). `elapsed`: the clock's unwrapped count
     /// (MetronomeNode::elapsedSamples) when it was made -- what a length is
     /// measured on, so a hold over the loop end, or over several, is not read
-    /// back as a short one.
-    struct Hit   { uint32_t pos; uint32_t early; uint8_t pad; uint8_t vel; uint8_t perf; uint32_t elapsed; };
+    /// back as a short one. `before`: made before the clock ran -- a take
+    /// onto the song asked for, the song still getting ready to start.
+    struct Hit   { uint32_t pos; uint32_t early; uint8_t pad; uint8_t vel; uint8_t perf; uint32_t elapsed; bool before; };
     /// A recorded press still held: where the finger went down on the clock,
     /// and where its event was stored, to find it again at the release.
     /// `at`: where the note starts on the unwrapped count (beat one for a
@@ -454,18 +507,30 @@ private:
     uint32_t quantise(uint32_t pos, uint32_t loop) const;
     /// Samples of the subdivision scene @p seq swings, 0 when it is straight.
     uint32_t swingSamples(uint8_t seq) const;
+    /// Ticks to samples and back, at the tempo now; false without a clock.
+    uint32_t ticksToSamples(uint32_t ticks) const;
+    uint32_t samplesToTicks(uint32_t samples) const;
+    /// Scene @p seq's loop in samples, whether it sounds or not.
+    uint32_t sceneLoopSamples(uint8_t seq) const;
     /// How far the off-beat of a @p unit-long subdivision is pushed, in samples.
     uint32_t swingLate(uint32_t unit, uint8_t seq) const;
     /// Where @p pos of scene @p seq sounds with its swing: every second
     /// subdivision later by the swing's share of one, wrapping at the loop end.
-    uint32_t swung(uint32_t pos, uint8_t seq) const { return swung(pos, clock_ ? clock_->loopSamples() : 0, seq); }
+    /// A pad the scene's swing leaves out (sceneSwingPads()) plays straight.
+    uint32_t swung(uint32_t pos, uint8_t seq, uint8_t pad) const {
+        return swung(pos, clock_ ? clock_->loopSamples() : 0, seq, pad);
+    }
     /// The same, wrapping at @p loop: a song block's notes go round their own.
-    uint32_t swung(uint32_t pos, uint32_t loop, uint8_t seq) const;
+    uint32_t swung(uint32_t pos, uint32_t loop, uint8_t seq, uint8_t pad) const;
     /// The inverse, for a hit recorded while scene @p seq swings: the player
     /// aimed at what they heard, so the heard position comes back to the
     /// straight grid before it is quantised. Without this, recording a swung
     /// eighth lands it on the next sixteenth.
-    uint32_t unswung(uint32_t pos, uint8_t seq) const;
+    uint32_t unswung(uint32_t pos, uint8_t seq, uint8_t pad) const;
+    /// Whether scene @p seq's swing moves @p pad.
+    bool swingsPad(uint8_t seq, uint8_t pad) const {
+        return pad >= 16 || (sceneSwingPads(seq) >> pad) & 1u;
+    }
     /// Grid lines to the beat: 1, 2, 3, 4, 6 or 8, and 0 with quantisation
     /// off. The triplets are what make it a count rather than a divisor.
     uint8_t  gridPerBeat() const;
@@ -508,8 +573,9 @@ private:
     void     takeSongHit(const Hit& h, uint32_t loop);
     /// A release during a take onto the song: its note is complete.
     void     takeSongRelease(const Hit& h, uint32_t loop);
-    /// Every held note of a take onto the song ends at song sample @p at.
-    void     closeSongHeld(uint32_t at);
+    /// Every held note of a take onto the song ends at song sample @p at;
+    /// at a @p wrap one struck onto the next lap's beat one stays held.
+    void     closeSongHeld(uint32_t at, bool wrap);
     /// A Record take replaces as it goes: what was there before, under the
     /// part of the loop the head is passing, is taken out before it sounds.
     void     eraseWindow(uint32_t from, uint32_t to);
@@ -578,7 +644,12 @@ private:
     std::atomic<bool> countIn_{false};
     std::atomic<uint8_t> countInBars_{1};
     std::atomic<uint8_t> swing_[kNumSequences] = {};            ///< a scene's percent, 0 = straight
-    std::atomic<bool>    swingSixteenths_[kNumSequences] = {};  ///< a scene's swung subdivision: false eighths
+    std::atomic<uint8_t> swingPerBeat_[kNumSequences] = { 2, 2, 2, 2, 2, 2, 2, 2 };  ///< a scene's swung subdivision
+    std::atomic<uint16_t> swingPads_[kNumSequences] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                                                        0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };   ///< the pads it moves
+    std::atomic<uint8_t>  strength_{100};   ///< quantize strength, %
+    std::atomic<uint16_t> muted_{0};        ///< a bit a pad
+    std::atomic<uint8_t>  solo_{SequencerLimits::NO_SOLO};
     bool     loop_       = true;
     std::atomic<bool> dirty_{false};
     std::atomic<uint32_t> editGen_{0};
@@ -626,6 +697,12 @@ private:
     uint32_t mapWrapFrom_ = 0;
     uint32_t mapWrapTo_ = 0;
     std::atomic<uint8_t> mapMuted_{0};   ///< a bit a route
+    uint32_t mapSetAt_ = 0;              ///< mapPos_ when setSongMap() last ran
+    /* strikePassed(): struck at the next poll. */
+    struct Passed { uint32_t len; uint8_t route, pad, vel, perf; };
+    static constexpr uint8_t kPassedMax = 16;
+    Passed   passed_[kPassedMax] = {};
+    uint8_t  passedCount_ = 0;
 
     /* beginSongTake(): the notes taken, the ones still held, and the laps. */
     struct TakeOpen { uint32_t pos; uint32_t start; uint8_t vel; uint8_t perf; uint16_t lap; bool on; };

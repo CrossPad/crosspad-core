@@ -68,6 +68,16 @@ public:
     uint8_t division() const { return division_.load(std::memory_order_relaxed); }
     static constexpr float kSubdivisionGain = 0.5f;
 
+    /// What the click sounds like: the sine tick, a wood block (higher, drier,
+    /// with an inharmonic partial), or a closed hat (a burst of noise, the
+    /// one louder than the other beats instead of higher).
+    void setSound(ClickSound s) {
+        sound_.store((uint8_t)(s < ClickSound::Count ? s : ClickSound::Click), std::memory_order_relaxed);
+    }
+    ClickSound sound() const { return (ClickSound)sound_.load(std::memory_order_relaxed); }
+    /// A hat's beats against its one.
+    static constexpr float kHatBeatGain = 0.6f;
+
     // ── Transport ─────────────────────────────────────────────────────────
     //
     // Only mix() writes the position and the count-in. Every transport call
@@ -141,9 +151,17 @@ public:
 
     /// Samples since start, wrapped at the loop length. The recorder turns this
     /// into a grid position; the UI turns it into a moving bar.
+    ///
+    /// Always inside the loop. A loop made shorter under the playhead
+    /// (setBarCount(), a faster tempo) leaves the stored position past the new
+    /// end until the next block; that block plays on from the same beat of
+    /// the shorter loop, and a reader that comes first is told that place too
+    /// -- handed the stale one, the sequencer's poll took the whole pattern
+    /// for the stretch just played.
     uint32_t positionSamples() const {
-        return pending() ? cmdPos_.load(std::memory_order_relaxed)
-                         : posSamples_.load(std::memory_order_relaxed);
+        return inLoop(pending() ? cmdPos_.load(std::memory_order_relaxed)
+                                : posSamples_.load(std::memory_order_relaxed),
+                      loopSamples());
     }
     /// Samples rendered while running, count-in included. Never wraps at the
     /// loop and never resets on a start: only a difference of two readings
@@ -181,10 +199,15 @@ public:
         uint32_t pos = posSamples_.load(std::memory_order_relaxed);
         uint32_t cin = countInLeft_.load(std::memory_order_relaxed);
         takeCommand(pos, cin);
+        /* The loop got shorter since the last block (or since the position
+         * was posted): on from the same beat of what is left, which is what
+         * positionSamples() has been answering in the meantime. */
+        pos = inLoop(pos, loop);
         const uint32_t cinTotal = countInTotal_.load(std::memory_order_relaxed);
         const bool aud = audible_.load(std::memory_order_relaxed);
         const float lvl = level_.load(std::memory_order_relaxed);
         const uint32_t div = division_.load(std::memory_order_relaxed);
+        const ClickSound snd = sound();
         const bool wasCounting = cin > 0;
 
         for (uint32_t i = 0; i < frames; ++i) {
@@ -200,23 +223,39 @@ public:
                 /* Bar one is a fifth up, which is what makes a count-in
                  * countable without watching the screen. */
                 const bool downbeat = ((at / spb) % beatsPerBar()) == 0;
-                step_ = (downbeat ? 1500.0f : 1000.0f) * 6.2831853f / (float)sampleRate_;
+                step_ = pitch(snd, downbeat) * 6.2831853f / (float)sampleRate_;
                 phase_ = 0.0f;
-                gain_ = 1.0f;
+                gain_ = (snd == ClickSound::Hat && !downbeat) ? kHatBeatGain : 1.0f;
             } else if (div > 1 && (inBeat * div) % spb < div) {
                 /* The first sample of a subdivision: inBeat * div has just
                  * passed a whole beat's samples. Never a tick a few samples
                  * before the beat when the beat does not divide evenly. */
                 clickLeft_ = clickSamples_;
-                step_ = 1000.0f * 6.2831853f / (float)sampleRate_;
+                step_ = pitch(snd, false) * 6.2831853f / (float)sampleRate_;
                 phase_ = 0.0f;
-                gain_ = kSubdivisionGain;
+                gain_ = kSubdivisionGain * (snd == ClickSound::Hat ? kHatBeatGain : 1.0f);
             }
             if (clickLeft_ && (aud || counting)) {
                 /* Decaying sine: short enough to read as a tick, shaped so it
-                 * does not click at the edges of its own envelope. */
+                 * does not click at the edges of its own envelope. The wood
+                 * block dies faster and the hat is noise, differenced so its
+                 * weight sits up high where a hat's does. */
                 const float env = (float)clickLeft_ / (float)clickSamples_;
-                const float s = std::sin(phase_) * env * env * lvl * gain_;
+                float s;
+                if (snd == ClickSound::Wood) {
+                    const float e2 = env * env;
+                    s = (std::sin(phase_) + 0.4f * std::sin(phase_ * 2.76f)) * e2 * e2 * e2 * 0.8f;
+                } else if (snd == ClickSound::Hat) {
+                    noise_ ^= noise_ << 13;
+                    noise_ ^= noise_ >> 17;
+                    noise_ ^= noise_ << 5;
+                    const float n = (float)(int32_t)noise_ * (1.0f / 2147483648.0f);
+                    s = (n - lastNoise_) * 0.5f * env * env * env;
+                    lastNoise_ = n;
+                } else {
+                    s = std::sin(phase_) * env * env;
+                }
+                s *= lvl * gain_;
                 out[i * 2 + 0] += s;
                 out[i * 2 + 1] += s;
                 phase_ += step_;
@@ -244,6 +283,9 @@ private:
         cmdCountIn_.store(countIn, std::memory_order_relaxed);
         cmdSeq_.store(seq + 2, std::memory_order_release);
     }
+    static uint32_t inLoop(uint32_t pos, uint32_t loop) {
+        return (loop && pos >= loop) ? pos % loop : pos;
+    }
     bool pending() const {
         return cmdSeq_.load(std::memory_order_acquire) != appliedSeq_.load(std::memory_order_acquire);
     }
@@ -269,6 +311,11 @@ private:
         phase_ = 0.0f;
         appliedSeq_.store(seq, std::memory_order_release);
     }
+    /// The tone of a click: the one a fifth up, as the sine always had it.
+    static float pitch(ClickSound s, bool downbeat) {
+        if (s == ClickSound::Wood) return downbeat ? 2000.0f : 1500.0f;
+        return downbeat ? 1500.0f : 1000.0f;
+    }
     void fireHook(bool running) {
         if (auto h = hook_.load(std::memory_order_acquire)) h(running, hookCtx_);
     }
@@ -287,10 +334,13 @@ private:
     float    phase_          = 0.0f;
     float    step_           = 0.0f;
     float    gain_           = 1.0f;   // of the click sounding: a beat's, or a subdivision's
+    uint32_t noise_          = 0x9E3779B9u;   // the hat's xorshift state
+    float    lastNoise_      = 0.0f;
 
     std::atomic<float>    bpm_{120.0f};
     std::atomic<float>    level_{0.35f};
     std::atomic<uint8_t>  division_{1};
+    std::atomic<uint8_t>  sound_{0};   // ClickSound
     std::atomic<uint8_t>  beatsPerBar_{4};
     std::atomic<uint8_t>  barCount_{SequencerLimits::MAX_SEQ_LENGTH / 4};
     std::atomic<bool>     audible_{true};

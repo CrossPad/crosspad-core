@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstdio>
 #include "crosspad/settings/CrosspadSettings.hpp"
+#include "crosspad/midi/MidiClock.hpp"
 
 namespace crosspad {
 
@@ -16,14 +17,13 @@ uint8_t readU8In(IKeyValueStore& store, const char* ns, const char* key,
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-constexpr uint8_t kLcdBrightnessMin = 5;    // Settings -> Display slider floor
-constexpr uint8_t kPercentMax       = 100;  // brightness and every volume field
+constexpr uint8_t kPercentMax = 100;  // brightness and every volume field
 
 } // namespace
 
 void CrosspadSettings::loadFrom(IKeyValueStore& store) {
     // Display
-    LCDbrightness     = readU8In(store, "cfg_display", "brightness", 100, kLcdBrightnessMin, kPercentMax);
+    LCDbrightness     = readU8In(store, "cfg_display", "brightness", 100, kLcdBrightnessMinPct, kLcdBrightnessMaxPct);
     themeColorIndex   = store.readU8("cfg_display", "theme_clr", 0);
     perfStatsFlags    = store.readU8("cfg_display", "perf_stats", 0);
     quickSettingsEnabled = store.readBool("cfg_display", "drawer_en", true);
@@ -179,6 +179,10 @@ void CrosspadSettings::loadFrom(IKeyValueStore& store) {
     esp32Routing.Midi2BLE   = store.readBool("cfg_esp_rt", "midi2ble", true);
     esp32Routing.Midi2Audio = store.readBool("cfg_esp_rt", "midi2audio", true);
 
+    // MIDI clock (MidiClock::Mode / kFallbackUs index)
+    midiClockSource   = readU8In(store, "cfg_midi_clk", "source", 0, 0, MidiClock::kModeCount - 1);
+    midiClockFallback = readU8In(store, "cfg_midi_clk", "fallback", 0, 0, MidiClock::kFallbackCount - 1);
+
     // Kit
     Kit = store.readU8("cfg_system", "kit", 0);
 
@@ -327,6 +331,10 @@ void CrosspadSettings::saveTo(IKeyValueStore& store) {
     store.saveBool("cfg_esp_rt", "ble2audio", esp32Routing.BLE2Audio);
     store.saveBool("cfg_esp_rt", "midi2ble", esp32Routing.Midi2BLE);
     store.saveBool("cfg_esp_rt", "midi2audio", esp32Routing.Midi2Audio);
+
+    // MIDI clock
+    store.saveU8("cfg_midi_clk", "source", midiClockSource);
+    store.saveU8("cfg_midi_clk", "fallback", midiClockFallback);
 
     // Kit
     store.saveU8("cfg_system", "kit", Kit);

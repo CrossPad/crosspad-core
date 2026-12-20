@@ -1142,6 +1142,55 @@ TEST_CASE("sequencer: a take round a region counts its laps and ends a held note
     r.seq.stop();
 }
 
+TEST_CASE("sequencer: a hit rounded onto the region's end is the next lap's beat one", "[seq][songtake]") {
+    Rig r;
+    r.seq.setCountIn(false);
+    const uint32_t bar = r.loop(1);
+    r.seq.playbackAt(0);
+    r.seq.setSongMap({}, bar, 0);                         // the song goes round its bar one
+    REQUIRE(r.seq.beginSongTake(16, r.seq.activeScene()));
+    r.run(bar - 200);
+    r.seq.noteIn(5, 100);                                 // a hair before the wrap
+    r.run(kBlock);
+    CHECK(r.seq.songTakeLaps() == 1);
+    r.run(kBeat / 2);
+    r.seq.noteOut(5);
+    r.run(kBlock);
+    std::vector<PatternSequencer::SongTakeNote> got;
+    r.seq.takeSongNotes(got, true);
+    REQUIRE(got.size() == 1);
+    /* Not on bar two, past the region -- which made a take one bar longer
+     * than the loop it was played in. */
+    CHECK(got[0].pos == 0);
+    CHECK(got[0].lap == 1);
+    CHECK(got[0].len >= kBeat / 2);
+    CHECK(got[0].len <= kBeat / 2 + 2 * kBlock);
+    r.seq.endSongTake();
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: notes the head passed before their map came are struck late, within the window only", "[seq][songmap]") {
+    Rig r;
+    r.seq.setCountIn(false);
+    const uint32_t bar = r.loop(1);
+    r.seq.playbackAt(0);
+    r.seq.setSongMap({}, bar, 0);
+    r.run(kBeat);                                         // the head a beat in
+    r.fired.clear();
+    PatternSequencer::SongSpan s;
+    s.b = bar; s.loop = bar;
+    auto own = std::make_shared<std::vector<PatternSequencer::SongNote>>();
+    own->push_back({0, 0, 1, 100, 0});                    // a beat behind
+    own->push_back({kBeat - 200, 0, 2, 100, 0});          // a hair behind
+    own->push_back({kBeat + 2 * kBlock, 0, 3, 100, 0});   // still ahead: the map's
+    s.notes = own;
+    r.seq.setSongMap({s}, bar, 0);
+    r.seq.strikePassed(0, *own, kBeat / 4);
+    r.run(4 * kBlock);
+    CHECK(r.fired == std::vector<uint8_t>{2, 3});         // pad 1 waits for the next lap
+    r.seq.stop();
+}
+
 // ── note lengths ───────────────────────────────────────────────────────────
 
 namespace {
@@ -1482,6 +1531,260 @@ TEST_CASE("sequencer: stopped, note repeat plays on the tempo from the press", "
     const auto hits = std::count(r.fired.begin(), r.fired.end(), (uint8_t)4);
     CHECK(hits >= 4);
     CHECK(hits <= 6);
+}
+
+// ── a scene made shorter while it plays ────────────────────────────────────
+
+namespace {
+/// Four bars with a hit on every beat: pad b on beat b.
+void beatPerPad(Rig& r)
+{
+    r.seq.setSceneBars(0, 4);
+    for (uint8_t b = 0; b < 16; ++b) REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat * b, b, 100));
+}
+/// One audio block the poll task has not seen yet.
+void blockOnly(Rig& r)
+{
+    std::vector<float> out(kBlock * 2);
+    r.clock.mix(out.data(), kBlock);
+}
+} // namespace
+
+TEST_CASE("sequencer: a playing scene halved past its new end plays on from the same beat", "[seq][bars]") {
+    /* The poll task and the audio task are two tasks: after the key either
+     * may run first, and the scene must sound the same both ways. */
+    for (const bool pollFirst : {true, false}) {
+        CAPTURE(pollFirst);
+        Rig r;
+        beatPerPad(r);
+        r.seq.playback();
+        r.run(kBeat * 10 + kBeat / 2);           // bar 3 of 4, half a beat past beat 10
+        r.fired.clear();
+
+        REQUIRE(r.seq.halveScene(0));
+        REQUIRE(r.seq.eventCount(0) == 8);
+        if (!pollFirst) blockOnly(r);
+        r.seq.poll();
+        CHECK(r.fired.empty());                  // nothing is due: the next hit is half a beat away
+        CHECK(r.clock.positionSamples() < r.loop(2));
+        CHECK(r.seq.progress() < 1.0f);
+
+        r.run(kBeat * 8);                        // one pass of the two bars left
+        CHECK(r.fired == std::vector<uint8_t>{3, 4, 5, 6, 7, 0, 1, 2});
+        r.seq.stop();
+    }
+}
+
+TEST_CASE("sequencer: fewer bars under the playhead keep the beat it was on", "[seq][bars]") {
+    struct Case { uint8_t bars; std::vector<uint8_t> next; };
+    const Case cases[] = {
+        { 3, {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1} },   // beat 13.5 of 16 is beat 1.5 of 12
+        { 2, {6, 7, 0, 1, 2, 3, 4, 5} },                 // beat 5.5 of 8
+        { 1, {2, 3, 0, 1} },                             // the bars readout wrapping to one bar
+    };
+    for (const Case& c : cases) {
+        for (const bool pollFirst : {true, false}) {
+            CAPTURE((int)c.bars, pollFirst);
+            Rig r;
+            beatPerPad(r);
+            r.seq.playback();
+            r.run(kBeat * 13 + kBeat / 2);
+            r.fired.clear();
+
+            r.seq.setSceneBars(0, c.bars);
+            if (!pollFirst) blockOnly(r);
+            r.seq.poll();
+            CHECK(r.fired.empty());
+            r.run(kBeat * 4 * c.bars);
+            CHECK(r.fired == c.next);
+            r.seq.stop();
+        }
+    }
+}
+
+TEST_CASE("sequencer: a scene shortened ahead of the playhead, or another scene, moves nothing", "[seq][bars]") {
+    Rig r;
+    beatPerPad(r);
+    REQUIRE(r.seq.addScene());
+    r.seq.select(0);
+    r.seq.playback();
+    r.run(kBeat * 3 + kBeat / 2);
+    r.fired.clear();
+    const uint32_t at = r.clock.positionSamples();
+
+    r.seq.setSceneBars(1, 1);                    // not the one playing
+    REQUIRE(r.clock.positionSamples() == at);
+    REQUIRE(r.seq.halveScene(0));                // the playhead is inside what is left
+    REQUIRE(r.clock.positionSamples() == at);
+    r.seq.poll();
+    CHECK(r.fired.empty());
+    r.run(kBeat * 8);
+    CHECK(r.fired == std::vector<uint8_t>{4, 5, 6, 7, 0, 1, 2, 3});
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a hit due just before the new end still sounds when the scene is halved", "[seq][bars]") {
+    Rig r;
+    beatPerPad(r);
+    REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat * 8 - 1, 9, 100));   // a tick before bar 3
+    r.seq.playback();
+    r.run(kBeat * 8 - kBlock * 2);
+    r.fired.clear();
+    /* The poll task is late: the clock passes the hit and the end of bar 2
+     * before it runs again, and the scene is halved right then. */
+    blockOnly(r); blockOnly(r); blockOnly(r);
+    REQUIRE(r.seq.halveScene(0));
+    r.seq.poll();
+    CHECK(r.fired == std::vector<uint8_t>{9, 0});   // the late hit, then beat one of the new pass
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a scene shortened during the count-in starts on the beat it was held at", "[seq][bars]") {
+    Rig r;
+    beatPerPad(r);
+    r.seq.playbackAt(kBeat * 10 + kBeat / 2, 4);
+    r.run(kBeat * 2);                            // two of the four beats counted
+    r.seq.setSceneBars(0, 2);
+    r.run(kBeat * 2);
+    CHECK(r.fired.empty());                      // beat one of the take: half a beat before any hit
+    r.run(kBeat * 8);
+    CHECK(r.fired == std::vector<uint8_t>{3, 4, 5, 6, 7, 0, 1, 2});
+    r.seq.stop();
+}
+
+TEST_CASE("sequencer: a tempo raised with the playhead past the shorter loop's end fires nothing at once", "[seq][bars]") {
+    for (const bool pollFirst : {true, false}) {
+        CAPTURE(pollFirst);
+        Rig r;
+        beatPerPad(r);
+        r.seq.playback();
+        r.run(kBeat * 13 + kBeat / 4);
+        r.fired.clear();
+
+        r.seq.setClickBpm(240.0f);               // the loop is half as many samples now
+        if (!pollFirst) blockOnly(r);
+        r.seq.poll();
+        CHECK(r.fired.empty());
+        CHECK(r.clock.positionSamples() < r.clock.loopSamples());
+        r.run(r.clock.loopSamples());            // one pass: every hit once
+        std::vector<uint8_t> once = r.fired;
+        std::sort(once.begin(), once.end());
+        CHECK(once == std::vector<uint8_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15});
+        r.seq.stop();
+    }
+}
+
+TEST_CASE("sequencer: notes are added, read, moved and removed in ticks", "[seq][edit]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    const uint32_t bar = kTicksPerBeat * 4;
+    REQUIRE(r.seq.addSceneNote(0, 24, 3, 100, 48) == 0);
+    REQUIRE(r.seq.addSceneNote(0, 96, 5, 80, 0) == 1);
+    CHECK(r.seq.addSceneNote(0, bar, 5, 80, 0) == -1);     // past the scene's end
+    CHECK(r.seq.addSceneNote(0, 0, 16, 80, 0) == -1);      // no such pad
+
+    uint32_t ticks = 0, len = 0; uint8_t pad = 0, vel = 0;
+    REQUIRE(r.seq.sceneNote(0, 0, ticks, len, pad, vel));
+    CHECK(ticks == 24); CHECK(len == 48); CHECK(pad == 3); CHECK(vel == 100);
+
+    REQUIRE(r.seq.setSceneNote(0, 0, 36, 60, 12));
+    REQUIRE(r.seq.sceneNote(0, 0, ticks, len, pad, vel));
+    CHECK(ticks == 36); CHECK(len == 12); CHECK(pad == 3); CHECK(vel == 60);
+    CHECK_FALSE(r.seq.setSceneNote(0, 0, bar, 60, 12));
+    CHECK_FALSE(r.seq.setSceneNote(0, 2, 0, 60, 12));
+
+    r.seq.clearDirty();
+    REQUIRE(r.seq.removeSceneNote(0, 0));
+    CHECK(r.seq.dirty());
+    REQUIRE(r.seq.eventCount(0) == 1);
+    REQUIRE(r.seq.sceneNote(0, 0, ticks, len, pad, vel));
+    CHECK(pad == 5);
+    CHECK_FALSE(r.seq.removeSceneNote(0, 1));
+}
+
+TEST_CASE("sequencer: a note added ahead of the head plays on this pass", "[seq][edit]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    r.seq.playback();
+    r.run(kBlock);
+    REQUIRE(r.seq.addSceneNote(0, kTicksPerBeat, 4, 100, 0) == 0);
+    r.run(kBeat);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 4) == 1);
+}
+
+TEST_CASE("sequencer: a muted pad is not played, a soloed pad is the only one", "[seq][mute]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    REQUIRE(r.seq.addEventTicks(0, 0, 1, 100));
+    REQUIRE(r.seq.addEventTicks(0, 0, 2, 100));
+    r.seq.setPadMuted(1, true);
+    CHECK(r.seq.padMuted(1));
+    r.seq.playback();
+    r.run(kBlock * 2);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 1) == 0);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 2) == 1);
+
+    r.seq.setSoloPad(1);                                 // solo wins over its own mute
+    r.fired.clear();
+    r.run(r.loop(1));
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 1) == 1);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 2) == 0);
+
+    r.seq.resetScenes();                                 // another kit: nothing muted
+    CHECK_FALSE(r.seq.padMuted(1));
+    CHECK(r.seq.soloPad() == SequencerLimits::NO_SOLO);
+}
+
+TEST_CASE("sequencer: quantize strength moves a hit part of the way", "[seq][quant]") {
+    for (const uint8_t strength : {100, 50}) {
+        Rig r;
+        r.seq.setCountIn(false);
+        r.seq.setQuantization(Quantization::Quarter);
+        r.seq.setQuantizeStrength(strength);
+        r.seq.record();
+        r.run(6000);
+        r.seq.noteIn(2, 100);
+        r.run(kBlock);
+        uint32_t pos = 1; uint8_t pad = 0, vel = 0;
+        REQUIRE(r.seq.eventAt(0, 0, pos, pad, vel));
+        CHECK(pos == (strength == 100 ? 0u : 3000u));
+    }
+}
+
+TEST_CASE("sequencer: swing on one pad leaves the others straight", "[seq][swing]") {
+    Rig r;
+    r.seq.setSceneBars(0, 1);
+    r.seq.setSceneSwing(0, 100, 2);                      // the off-beat eighth 6000 samples late
+    r.seq.setSwingPads(1u << 1);
+    REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat / 2, 1, 100));
+    REQUIRE(r.seq.addEventTicks(0, kTicksPerBeat / 2, 2, 100));
+    r.seq.playback();
+    r.run(kBeat / 2 + kBlock);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 2) == 1);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 1) == 0);
+    r.run(kBeat / 4);
+    CHECK(std::count(r.fired.begin(), r.fired.end(), 1) == 1);
+}
+
+TEST_CASE("sequencer: thirty-seconds swing, and a scene's swung pads travel in the file", "[seq][swing][store]") {
+    const std::string path = "cp_seq_swing_pads.json";
+    removeAll(path);
+    Rig a;
+    a.seq.setSceneSwing(0, 40, 8);
+    CHECK(a.seq.sceneSwingPerBeat(0) == 8);
+    a.seq.setSceneSwingPads(0, 1u << 7);
+    REQUIRE(SequenceStore::save(a.seq, path));
+    Rig b;
+    REQUIRE(SequenceStore::load(b.seq, path));
+    CHECK(b.seq.sceneSwing(0) == 40);
+    CHECK(b.seq.sceneSwingPerBeat(0) == 8);
+    CHECK(b.seq.sceneSwingPads(0) == (1u << 7));
+
+    writeText(path, "{\"version\":1,\"ppq\":96,\"bpm\":120,\"scenes\":[{\"bars\":1,\"swing\":20,\"events\":[]}]}");
+    Rig c;
+    REQUIRE(SequenceStore::load(c.seq, path));
+    CHECK(c.seq.sceneSwingPads(0) == 0xFFFF);
+    removeAll(path);
 }
 
 // ── note repeat: a repeat is the finger's hit again ────────────────────────

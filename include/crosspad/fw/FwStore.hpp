@@ -15,6 +15,8 @@ constexpr size_t kFwDescriptionMax = 192;
 constexpr size_t kFwNotesMax = 400;
 constexpr size_t kFwAppIdMax = 24;
 constexpr size_t kFwAppsMax = 16;
+/// An app's own version as a kit names it ("0.24.3", "0.24.3-5-g3a9c689"), bytes incl. NUL.
+constexpr size_t kFwAppVersionMax = 24;
 /// A version as an image or a package names it ("v1.1.0-rc1-64-gc6d227d").
 constexpr size_t kFwOwnedVersionMax = 32;
 
@@ -25,6 +27,14 @@ void fwCopyText(char* out, size_t cap, const char* text);
 
 /// fwCopyText for a one-line field (name, author, version): '\n' is dropped too.
 void fwCopyLine(char* out, size_t cap, const char* text);
+
+/// The Store's shelves. A kit names one in the catalog ("category"); a kit
+/// without one, or with a name this device does not know, is Music: what a
+/// CrossPad is for.
+enum class FwCategory : uint8_t { Music, Tools, Games };
+constexpr size_t kFwCategoryCount = 3;
+const char* fwCategoryName(FwCategory c);              ///< "music" "tools" "games"
+FwCategory fwCategoryFromName(const char* name);       ///< nullptr, "" or unknown: Music
 
 struct FwStoreVersion {
     char version[kFwVersionMax];
@@ -40,6 +50,7 @@ struct FwStoreKit {
     char displayName[kFwDisplayNameMax];   ///< the kit id when the catalog has none
     char author[kFwAuthorMax];
     FwTier tier;   ///< the newest version's: Store order and section only, never a warning
+    FwCategory category;   ///< the catalog's per-kit "category"
     uint8_t count;
     FwStoreVersion versions[kFwCatalogVersions];
 };
@@ -150,6 +161,9 @@ struct FwKitDetail {
     char notes[kFwNotesMax];
     uint8_t appCount;
     char apps[kFwAppsMax][kFwAppIdMax];
+    /// apps[i]'s own version, no leading 'v'; "" when the kit does not say
+    /// ("app_versions": {"<id>": "<version>"} beside "apps").
+    char appVersions[kFwAppsMax][kFwAppVersionMax];
     FwTier tier;
 };
 
@@ -176,7 +190,8 @@ bool parseFwKitDetailFrom(Reader& reader, const char* version, FwKitDetail& out,
 /// `out` is then untouched.
 bool parseFwManifestDetail(const char* json, size_t len, FwKitDetail& out, ArduinoJson::Allocator* alloc = nullptr);
 
-/// Copies into `into` every field it left empty (the signed manifest wins, the catalog fills in).
+/// Copies into `into` every field it left empty (the signed manifest wins, the catalog fills in),
+/// an app's version included when both name that app.
 void fwKitDetailMerge(FwKitDetail& into, const FwKitDetail& from);
 
 } // namespace crosspad

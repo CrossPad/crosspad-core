@@ -65,6 +65,10 @@ constexpr size_t   kMaxClipPrefix    = 32;
 constexpr uint32_t kCardPollMs       = 1000;
 /// How often the worker tops the song ring up while it plays.
 constexpr uint32_t kStreamPollMs     = 3;
+/// A take's pass lands just after the lap it repeats has begun: what of it the
+/// head passed meanwhile, at most this long ago, is struck late rather than
+/// left for the next lap (PatternSequencer::strikePassed()).
+constexpr uint32_t kPassedStrikeMs   = 120;
 /// A commit is saved once nothing has been committed for this long: a fader
 /// turned is dozens of commits, and each one a card write under playback.
 constexpr uint32_t kSaveDelayMs      = 400;
@@ -82,6 +86,9 @@ constexpr size_t   kUndoDepth        = 24;
 /// and how far past its end the song runs while a take is open.
 constexpr size_t   kTakeRoom         = 256;
 constexpr uint32_t kTakeHorizonBars  = 999;
+/// A DUB's hits land in their block this soon after they are let go: one
+/// commit for a burst of them, and the seq view showing them as they come.
+constexpr int64_t  kDubLandUs        = 150000;
 /// Patterns kept as samples for the sequencer: blocks sharing notes, and a
 /// commit that changed nothing about them, convert none again.
 constexpr size_t   kNoteCacheSize    = 32;
@@ -665,6 +672,17 @@ struct SongEngine::Impl {
     uint32_t playEndBars();
     bool bounceSeqTrack(uint8_t track);
     bool freezeTrack(uint8_t track);
+    bool freezeTrackLive(uint8_t track);
+    /// Worker, each pass of its loop while the song streams: a live freeze's
+    /// setup, then its capture onto the card a few pieces at a time (the
+    /// song's ring must not wait on it), then its install.
+    void serviceLiveFreeze();
+    /// Worker: the live freeze ends -- installed when @p error is null,
+    /// else its file removed and the status Failed with it.
+    void endLiveFreeze(const char* error);
+    /// Under songMutex_: remove the files in @p old no track nor undo step
+    /// names any more, and every render in the freeze folder nobody names.
+    void sweepFreezeFiles(const std::vector<std::string>& old);
     uint8_t renderScene(const SongTrack& t) const;
     FreezeState freezeState(uint8_t track);
     bool bounceScene(uint8_t scene, uint8_t track) { return requestBounce(scene, track, 0); }
@@ -690,6 +708,9 @@ struct SongEngine::Impl {
     bool openSeqEdit(uint8_t track, uint32_t bar, uint8_t scene);
     void syncSeqEdit() { syncSeqEditNow(false); }
     void syncSeqEditNow(bool evenRecording);
+    /// @p notes into the seq view's scene, as the block it mirrors from now
+    /// on. Caller holds songMutex_.
+    void loadSeqEditScene(const SeqPatternPtr& notes);
     void closeSeqEdit();
     int32_t seqEditBar() const { return editTrack_ >= 0 ? (int32_t)editBar_ : -1; }
     bool seqPunchable() const;
@@ -699,7 +720,61 @@ struct SongEngine::Impl {
     void liveQuant(uint8_t bars) { liveQuant_.store(bars ? bars : 1); }
     bool liveStop(uint8_t track);
     bool liveState(ISongEngine::LiveState& out);
+    bool seqLaunch(uint8_t slot);
+    void seqCancel();
+    bool seqPlaySong(int entry, int slotIfEmpty);
+    bool seqState(ISongEngine::SeqState& out);
+    /// Worker: a launch, a cancel or a song start asked for.
+    bool seqRequested() const {
+        return seqLaunchReq_.load() >= 0 || seqCancelReq_.load() || seqSongReq_.load() != kNoSongReq;
+    }
+    void seqWork();
+    /// Worker, while the song streams: keep a live plan ahead of the ring.
+    void seqKeepAhead();
 private:
+    // ── Sequences: what live and song mode play (SongEngineSeqs.cpp) ─────
+    /// A stretch of playback: from play frame @c dst, @c len frames of
+    /// sequence @c slot from @c phase frames into it -- its bars wherever
+    /// the sequence lies on the timeline when the song is flattened, so an
+    /// edit that moves it moves what plays. @c slot -1 is silence (a song
+    /// entry of a sequence cleared since).
+    struct PlanStep {
+        uint32_t dst = 0, len = 0, phase = 0;
+        uint32_t full = 0;  ///< a whole pass of the sequence, frames: what @c phase counts into
+        uint32_t src = 0;   ///< the timeline frame @c dst plays, as the last flatten found it
+        int8_t   slot = -1;
+        int16_t  entry = -1;
+        uint16_t pass = 0;
+    };
+    enum SeqMode : uint8_t { kSeqOff = 0, kSeqLive = 1, kSeqSong = 2 };
+    static constexpr int      kNoSongReq = INT32_MIN;
+    static constexpr uint32_t kLaunchLeadMs = 60;     ///< a launch's line at the soonest: RT, a chunk and the card
+    static constexpr uint32_t kPlanAheadMs = 4000;    ///< a live plan reaches this far past what plays
+    std::atomic<uint8_t>  seqMode_{kSeqOff};
+    mutable std::mutex    planMutex_;                 ///< plan_ and the rest below; after songMutex_
+    std::vector<PlanStep> plan_, prevPlan_;
+    uint32_t              planSpb_ = 0;
+    int8_t                queued_ = -1;
+    uint32_t              queuedAt_ = 0;
+    std::atomic<int>      seqLaunchReq_{-1};
+    std::atomic<bool>     seqCancelReq_{false};
+    std::atomic<int>      seqSongReq_{kNoSongReq};
+    std::atomic<int>      seqSongFallback_{-1};
+    /// A ring mixed ahead of a change at this play frame is mixed again from
+    /// there (remixRing()); UINT32_MAX none.
+    std::atomic<uint32_t> remixAt_{UINT32_MAX};
+    /// The song flattened through plan_: what live and song mode play.
+    /// songMutex_ and planMutex_ held.
+    Arrangement planArrangement(uint32_t spb);
+    /// Live: passes after the last step as its THEN says, to @p until.
+    /// planMutex_ held.
+    void planExtend(uint32_t until);
+    /// A sequence made longer or shorter under the plan: its passes not over
+    /// yet take the new length, the steps after them move up. The first plan
+    /// frame that changed, UINT32_MAX none. songMutex_ and planMutex_ held.
+    uint32_t planRelength();
+    uint32_t planEnd() const { return plan_.empty() ? 0 : plan_.back().dst + plan_.back().len; }
+
     /* Only playback is a standing job; a bounce is a request of its own, so a
      * stop or a play arriving beside it can never overwrite it. */
     enum class Job : uint8_t { None, Play };
@@ -962,7 +1037,7 @@ private:
     void closeTake();
     SeqPatternPtr scenePattern(uint8_t scene) const;
     void serviceTake();
-    void landLaps(uint16_t upto);
+    void landLaps(uint16_t upto, bool playing);
     bool landTake(const std::vector<PatternSequencer::SongTakeNote>& notes, bool replace,
                   uint32_t from, uint32_t to);
     uint32_t takeFillEnd(uint32_t fromBar, uint32_t last) const;
@@ -1029,6 +1104,7 @@ private:
     uint16_t    takeLaps_ = 0;
     bool        takeReplaced_ = false;
     std::vector<PatternSequencer::SongTakeNote> takeNotes_;
+    int64_t     takeLandAt_ = 0;                 // worker: when a DUB's waiting hits land
     bool        takeHorizon_ = false;
     bool        takeBound_ = false;              // worker: the playback running is the take's
     bool        takeRecMute_ = false;            // a REC's pass not landed yet: not heard under it
@@ -1038,12 +1114,16 @@ private:
     float       seqPan_[2] = {0.0f, 0.0f};
     /* The seq view's block (openSeqEdit), under songMutex_: its track (-1
      * none), the bar it starts on, the scene it is edited in, whether it is
-     * on the track yet, and the sequencer's edit count last handed over. */
+     * on the track yet, and the sequencer's edit count last handed over;
+     * the block's notes the scene holds, and the rebuild (snapGen_) last
+     * looked at for a block changed from outside the view. */
     std::atomic<int> editTrack_{-1};
     uint32_t    editBar_ = 0;
     uint8_t     editScene_ = 0;
     bool        editBound_ = false;
     std::atomic<uint32_t> editGen_{0};
+    SeqPatternPtr editNotes_;
+    std::atomic<uint32_t> editSnap_{0};
     /* songNotes(): patterns as samples, the oldest dropped first. */
     struct NoteCache { SeqPatternPtr pattern; uint32_t spb, tpb; PatternSequencer::SongNotes notes; };
     mutable std::vector<NoteCache> noteCache_;
@@ -1203,6 +1283,9 @@ private:
     uint32_t    markN_ = 0;
     std::atomic<bool> remixReq_{false};
     void remixRing();
+    /// Mix the ring again from play frame @p at on, if it is mixed past it
+    /// and RT has not come that far: a launch landing on its line.
+    void remixFrom(uint32_t at);
     static constexpr uint32_t kRemixLeadMs = 300;
     static constexpr int64_t  kRemixRestUs = 250000;    // a fader's drag at rest this long
     std::atomic<int64_t> remixAtUs_{0};
@@ -1268,9 +1351,20 @@ private:
     std::vector<PatternSequencer::SongSpan> bWinSpans_;
     uint32_t              bWinTotal_ = 0, bWinSkip_ = 0;
     uint32_t              bSkip_ = 0;                // RT only while armed: run-in frames left
+    float                 bGain_ = 1.0f;             // RT only while armed: what the take is scaled by
     bool                  bPieceOk_ = false;
     bool                  bGaveWay_ = false;         // the piece stopped for a player on its engine
     std::string           bPieceFile_;
+    /* freezeTrackLive(): asked for (bLive_, which RT reads to start on the
+     * loop region's first sample), set up on the worker (liveOpen_), and
+     * what it writes. Worker only but bLive_. */
+    std::atomic<bool>     bLive_{false};
+    bool                  liveOpen_ = false;
+    WavWriter             liveW_;
+    std::string           liveFile_, livePath_;
+    uint32_t              liveBar_ = 0, liveBars_ = 0, liveKit_ = 0, liveDone_ = 0, liveTotal_ = 0;
+    float                 liveGain_ = 1.0f;
+    int64_t               liveDeadline_ = 0;
     float                 bBpm_ = 120.0f;
     std::atomic<bool>     busy_{false};
     BounceStatus          status_;

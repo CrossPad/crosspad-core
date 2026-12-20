@@ -269,13 +269,29 @@ void SamplerEngineBase::noteOnBody(uint8_t pad, uint8_t velocity, int8_t transpo
     if (!k || !store_ || !pool_) return;
 
     const KitPad& kp = k->pad[pad];
-    if (kp.layerCount == 0) return;
-    const bool isLoop = kp.mode == PadMode::Loop;
-    if (isLoop && loopToggle(pad, key)) return;
+    if (!kp.playable()) return;
 
     /* Velocity 0 is a note-off at the bridge, so anything that reaches here
      * sounds; a pad hit with no force still has to make a sound. */
     if (velocity == 0) velocity = 1;
+
+    /* A synth pad: no sample to plan, nothing to stream -- resident, as far
+     * as the budgets go. Cut and capped as any other hit. */
+    if (kp.synth) {
+        cutFor(kp, key);
+        makeRoom(false);
+        Voice* vp = claimVoice();
+        if (!vp) {
+            cDropped_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        fillSynth(*vp, kp, pad, transpose, key);
+        start(*vp, kp, velocity);
+        return;
+    }
+
+    const bool isLoop = kp.mode == PadMode::Loop;
+    if (isLoop && loopToggle(pad, key)) return;
 
     Plan p;
     if (!plan(kp, pickLayer(kp, pad, velocity), p)) return;
@@ -432,6 +448,7 @@ void SamplerEngineBase::fill(Voice& v, const KitPad& kp, const Plan& p, uint8_t 
      * 0.74 s and the streaming pass runs every millisecond, so the ring is
      * always there long before the voice reaches it; there is no reason for
      * the note to pay for it. */
+    v.synth = false;
     v.slot = slot;
     v.wantStream = p.willStream;
     v.cursor.bind(slot->head, slot->headStart, slot->headFrames, slot->desc.channels, last, &v.window);
@@ -494,6 +511,47 @@ void SamplerEngineBase::fill(Voice& v, const KitPad& kp, const Plan& p, uint8_t 
     v.muted.store(false, std::memory_order_relaxed);
     v.muteGain = 1.0f;
     v.playFrame.store(first, std::memory_order_relaxed);
+}
+
+void SamplerEngineBase::fillSynth(Voice& v, const KitPad& kp, uint8_t pad, int8_t transpose, uint8_t key)
+{
+    v.synth = true;
+    v.slot = nullptr;
+    v.wantStream = false;
+    v.slotIdx = SampleStore::kNoSlot;
+    v.inc = kOne;
+    v.phase = 0;
+    v.first = 0;
+    v.last = 0;
+    v.loop = false;          // a Loop pad's hit is a one-shot: a drum has nothing to go round
+    v.pad = pad;
+    v.key = key;
+    v.transpose = transpose;
+    v.layer = 0;
+    v.choke = kp.choke;
+
+    v.env = 0.0f;
+    v.envTarget = 1.0f;
+    const float attackMs = kp.attackMs >= 0.0f ? kp.attackMs : params_.attackMs;
+    const float attackFrames = attackMs * 0.001f * static_cast<float>(sampleRate_);
+    v.envStep = attackFrames > 1.0f ? (1.0f / attackFrames) : 1.0f;
+    v.quiet = 0;
+    v.loudEnd = 0;
+    v.tailFrom = UINT32_MAX;
+    v.tailStep = 0.0f;
+
+    /* Every hit its own noise: the same seed each time would be the same
+     * hat, a sample again. */
+    const uint32_t seed = (ageCounter_.load(std::memory_order_relaxed) + 1u) * 2654435761u ^ (pad * 40503u + 1u);
+    v.drum.start(kp.drum, sampleRate_, static_cast<float>(kp.semitones + transpose), seed);
+
+    v.announced = false;
+    v.fading.store(false, std::memory_order_relaxed);
+    v.releasing.store(false, std::memory_order_relaxed);
+    v.queued.store(false, std::memory_order_relaxed);
+    v.muted.store(false, std::memory_order_relaxed);
+    v.muteGain = 1.0f;
+    v.playFrame.store(0, std::memory_order_relaxed);
 }
 
 void SamplerEngineBase::start(Voice& v, const KitPad& kp, uint8_t velocity)
@@ -559,7 +617,9 @@ bool SamplerEngineBase::armBody(uint8_t touch, uint8_t pad, int8_t transpose, ui
     const SamplerKit* k = kit_.load(std::memory_order_acquire);
     if (!k || !store_ || !pool_) return false;
     const KitPad& kp = k->pad[pad];
-    if (kp.layerCount == 0) return false;
+    /* A synth hit has nothing to get ready -- starting it is a few
+     * coefficients -- so it is played by noteOn() when its velocity comes. */
+    if (kp.synth || kp.layerCount == 0) return false;
 
     /* The layer the hardest hit would take: one layer at every velocity on
      * nearly every pad, and fire() takes another if the velocity says so. */
@@ -612,7 +672,8 @@ bool SamplerEngineBase::fireBody(Voice& v, uint8_t pad, uint8_t velocity, int8_t
     const SamplerKit* k = kit_.load(std::memory_order_acquire);
     if (!k) return false;
     const KitPad& kp = k->pad[pad];
-    if (kp.layerCount == 0) return false;
+    /* Made a synth pad while the finger was on it: noteOn() plays it. */
+    if (kp.synth || kp.layerCount == 0) return false;
     if (velocity == 0) velocity = 1;
 
     /* The layer, again where it can differ: a pad split by velocity, or a
@@ -745,7 +806,7 @@ void SamplerEngineBase::endVoice(Voice& v)
 
 void SamplerEngineBase::learnEnd(const Voice& v)
 {
-    if (v.loudEnd == 0 || store_->audibleEnd(v.slotIdx) != 0) return;
+    if (v.synth || v.loudEnd == 0 || store_->audibleEnd(v.slotIdx) != 0) return;
     store_->learnAudibleEnd(v.slotIdx, v.loudEnd);
 }
 
@@ -850,8 +911,38 @@ CP_OWN_REGISTERS const float* walkPitched(const int16_t* base, uint32_t first, u
 
 } // namespace
 
+bool SamplerEngineBase::renderSynth(Voice& v, float* out, uint32_t frames)
+{
+    /* The drum makes its own shape; around it the engine's envelope does
+     * what it does for a sample -- the attack's half millisecond, a steal's
+     * or a choke's fade, a Hold pad's release -- with the same steps. */
+    const bool fading = v.fading.load(std::memory_order_acquire);
+    const bool releasing = v.releasing.load(std::memory_order_acquire);
+    const float down = fading ? steps_.fadeStep : (releasing ? steps_.relStep : 0.0f);
+    const float gainL = v.gainL, gainR = v.gainR, envStep = v.envStep;
+    float env = v.env;
+    DrumVoice& d = v.drum;
+    bool on = true;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (d.finished()) { on = false; break; }
+        if (down > 0.0f) {
+            env -= down;
+            if (env <= 0.0f) { on = false; break; }
+        } else if (env < 1.0f) {
+            env += envStep;
+            if (env > 1.0f) env = 1.0f;
+        }
+        const float s = d.next() * env;
+        out[2 * i]     += s * gainL;
+        out[2 * i + 1] += s * gainR;
+    }
+    v.env = env;
+    return on;
+}
+
 bool SamplerEngineBase::renderVoice(Voice& v, float* out, uint32_t frames)
 {
+    if (v.synth) return renderSynth(v, out, frames);
     const float fadeStep = steps_.fadeStep;
     const float relStep = steps_.relStep;
 
