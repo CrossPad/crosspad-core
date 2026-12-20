@@ -49,9 +49,10 @@ extern "C" {
  * 0x0012 for TRS MIDI OUT (REG_CTL_MIDI_*, STM 1.14). Bumped 2026-12-13 to
  * 0x0013 for the PCB r21 power telemetry (REG_PWR_ILM_*, KEYS_MV, USB_FLT*,
  * OTG), REG_CTL_USB_OTG, REG_CTL_USB_HOST and the REG_HOST_* USB host
- * block. Keep in sync with
+ * block. Bumped 2026-12-14 to 0x0014 for the ESP port as a source
+ * (REG_PWR_ESP_PORT, REG_CTL_USB_HOST b1, STM 1.29). Keep in sync with
  * CrossPad_STM32_r20 app/inc/reg_map.h. */
-#define STM32_PROTO_VERSION         0x0013
+#define STM32_PROTO_VERSION         0x0014
 
 /* Block bases. */
 #define REG_IDENTITY_BASE           0x0000
@@ -194,7 +195,8 @@ extern "C" {
 #define REG_PWR_USB_FLT_N_HI        (REG_POWER_BASE   + 0x32)  /* eFuse fault events since STM boot, BE */
 #define REG_PWR_USB_FLT_N_LO        (REG_POWER_BASE   + 0x33)
 #define REG_PWR_OTG                 (REG_POWER_BASE   + 0x34)  /* b1:0 port (enum charger_otg_port), b3:2 state, b7:4 last stop/refusal reason */
-#define REG_POWER_LEN               0x35   /* was 0x2B before the r21 telemetry */
+#define REG_PWR_ESP_PORT            (REG_POWER_BASE   + 0x35)  /* PCB r21, the ESP port as a source: b1:0 CC line with Rd, b3:2 partner (0 none, 1 a sink the board powers, 2 VBUS from a source), b4 passthrough on, b7:5 port state (0 idle, 1 probe, 2 debounce, 3 power, 4 host, 5 teardown, 6 try-sink) */
+#define REG_POWER_LEN               0x36   /* was 0x2B before the r21 telemetry */
 
 /* SOC_FLAGS bitmask helpers. */
 #define REG_SOC_FLAG_VALID          0x01
@@ -350,11 +352,14 @@ extern "C" {
 #define REG_CTL_MIDI_FLIP_B2        (REG_CONTROL_BASE + 0x59)  /* 0 = off; B0 commits */
 #define REG_CTL_MIDI_FLIP_B1        (REG_CONTROL_BASE + 0x5A)
 #define REG_CTL_MIDI_FLIP_B0        (REG_CONTROL_BASE + 0x5B)
-/* OTG out of a USB port (PCB r21): 0 off, 1 STM port, 2 ESP port. Reads back
- * the port that is sourcing; REG_PWR_OTG says why a request did not take. */
+/* OTG out of a USB port (PCB r21): 0 off, 1 STM port, 2 ESP port, each fed from
+ * a 5 V source on the other one. Reads back the port that is sourcing;
+ * REG_PWR_OTG says why a request did not take. */
 #define REG_CTL_USB_OTG             (REG_CONTROL_BASE + 0x5C)
-/* PCB r21 USB host on the STM port: 1 = enabled (default), 0 = the port never
- * sources. Not persisted; writing 0 shuts a running host down. */
+/* PCB r21, a sink plugged into a port is powered and hosted: b0 the STM port
+ * (the STM hosts it), b1 the ESP port (the ESP hosts it); default 0x03. A
+ * cleared bit: that port never sources. Not persisted; clearing a bit shuts
+ * that port's host down. */
 #define REG_CTL_USB_HOST            (REG_CONTROL_BASE + 0x5D)
 #define MIDI_SEG_OFF                0
 #define MIDI_SEG_TRS_OUT            1   /* bytes queued for the jack */

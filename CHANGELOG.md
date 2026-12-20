@@ -6,6 +6,24 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.60.0 — 2026-12-20
+
+### Added
+
+- `crosspad/input/HidHostInput.hpp`: a USB mouse and keyboard hosted by the board itself,
+  turned into the STM's own `CROSSPAD_CMD_MOUSE`, `CROSSPAD_CMD_KEY` and
+  `CROSSPAD_CMD_KEY_PAD` frames, which the platform hands to
+  `Stm32MessageHandler::handleMessage()`. It covers the report-descriptor parse, the
+  cursor, the wheel, key translation (US and Polish AltGr), auto-repeat and the pad block.
+  `backHeld()` reports the right button or Escape, the power button's bit. It is a port
+  of the STM firmware's `hid_mouse.c`, `hid_keyboard.c`, `mouse.c` and `keyboard.c`,
+  with their test cases (`[hid]`).
+- `CROSSPAD_USB_HOST_NOTICE_ESP_ON` / `_ESP_OFF` (0x02 / 0x03 of `CROSSPAD_CMD_USB_HOST_NOTICE`):
+  on PCB r21 the STM powers a sink plugged into the ESP port from a 5 V source on the STM
+  port and tells the ESP to host it, and when it has gone.
+- `REG_PWR_ESP_PORT` (0x0235): the ESP port's source state machine. `REG_CTL_USB_HOST` is a
+  mask now, b0 the STM port, b1 the ESP port. `STM32_PROTO_VERSION` 0x0014 (STM 1.29 and later).
+
 ## 2.59.0 — 2026-12-20
 
 ### Added
