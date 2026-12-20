@@ -402,7 +402,9 @@ public:
     bool seqCreate(int slot);
     /// Sequence @p slot @p bars long (1..). Shorter keeps the clips past the
     /// new end (hidden); longer takes the room up to the next sequence first,
-    /// then moves everything after it later (insertBars()).
+    /// then moves everything after it later (insertBars()). The loop round
+    /// the whole sequence keeps round it, one on a sequence moved later
+    /// moves with it, one inside it is cut to the new end.
     bool seqSetBars(int slot, uint32_t bars, uint32_t spBar);
     /// Blocks that start past the end of sequence @p slot and before the
     /// next one: hidden, not played.

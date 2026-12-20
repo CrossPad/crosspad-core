@@ -45,6 +45,10 @@ public:
     /// is the hook's when it returns true. nullptr gives PLAY back.
     using PlayHook = bool (*)();
     void setPlayHook(PlayHook hook) { playHook_ = hook; }
+    /// Locked (Arrange's ARM while the tracks it left freeze): PLAY, REC and
+    /// DUB do nothing; STOP still stops.
+    void setLocked(bool on) { locked_ = on; }
+    bool locked() const { return locked_; }
 
     /// Where the next PLAY starts, 0-based: the playhead while stopped.
     uint32_t startBar() const
@@ -59,7 +63,7 @@ public:
     void play() override
     {
         ISongEngine* se = engine();
-        if (!se) return;
+        if (!se || locked_) return;
         if (arrangeAudioTake().recording()) { arrangeAudioTake().stop(); return; }
         if (!se->playing() && playHook_ && playHook_()) return;
         if (se->playing()) {
@@ -91,7 +95,7 @@ public:
     void record() override
     {
         ISongEngine* se = engine();
-        if (!se) return;
+        if (!se || locked_) return;
         ArrangeAudioTake& audio = arrangeAudioTake();
         if (audio.recording()) { audio.stop(); return; }
         if (audioArmed(*se)) {
@@ -115,7 +119,7 @@ public:
     void overdub() override
     {
         ISongEngine* se = engine();
-        if (!se || audioArmed(*se) || arrangeAudioTake().recording()) return;
+        if (!se || locked_ || audioArmed(*se) || arrangeAudioTake().recording()) return;
         switch (state()) {
             case TransportState::Stopped:     se->recordSeq(startFrom(*se), SyncTake::Overdub, countIn()); return;
             case TransportState::Waiting:                                            return;
@@ -223,6 +227,7 @@ public:
 
 private:
     PlayHook playHook_ = nullptr;
+    bool locked_ = false;
     static ISongEngine* engine() { return getPlatformServices().songEngine; }
 
     /// Where PLAY and REC start: the held bar; while looping a region, the

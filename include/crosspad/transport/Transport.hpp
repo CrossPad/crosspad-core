@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "crosspad/sequencer/SequencerTypes.hpp"
+
 #include <cstdint>
 
 /**
@@ -219,11 +221,15 @@ void  transportSetClickLevel(float level);
 /// beats are quieter. 1 before a sequencer is published.
 uint8_t transportClickDivision();
 void    transportSetClickDivision(uint8_t div);
+/// What the click sounds like (ClickSound); Click before a sequencer is
+/// published.
+ClickSound transportClickSound();
+void       transportSetClickSound(ClickSound sound);
 /// The count-in before a take started from a stop, in bars: 0 off, 1 or 2.
 /// Off keeps the length, so the Sequencer's PRE turns the same one back on.
 uint8_t transportCountInBars();
 void    transportSetCountInBars(uint8_t bars);
-/// The metronome as the player last left it (on, level, division, count-in),
+/// The metronome as the player last left it (on, level, division, sound, count-in),
 /// from PlatformServices::kvStore; the platform calls it once the sequencer is
 /// published. Each transportSetClick*() above writes its own value back.
 void    transportRestoreClick();

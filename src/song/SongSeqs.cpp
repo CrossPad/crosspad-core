@@ -81,10 +81,29 @@ bool AudioSong::seqSetBars(int slot, uint32_t bars, uint32_t spBar)
     if (slot < 0 || slot >= kSeqSlots || !seqs[slot].used() || !bars) return false;
     SongSeq& q = seqs[slot];
     bars = std::min<uint32_t>(bars, UINT16_MAX);
+    const uint32_t oldEnd = q.end(), newEnd = q.start + bars;
+    /* The loop goes with the sequence: round all of it, it stays round all
+     * of it; on a sequence that moves later, it moves too; inside it, it
+     * never reaches past the new end. */
+    const bool whole = hasRegion() && loopStart == q.start && loopEnd == oldEnd;
     if (bars > q.bars) {
         const uint32_t next = next_start(*this, slot);
-        const uint32_t want = q.start + bars;
-        if (next != UINT32_MAX && want > next) shiftFrom(next, want - next, spBar);
+        if (next != UINT32_MAX && newEnd > next) {
+            shiftFrom(next, newEnd - next, spBar);
+            if (hasRegion() && loopStart >= next) {
+                loopStart += newEnd - next;
+                loopEnd += newEnd - next;
+            }
+        }
+    }
+    if (whole) {
+        loopEnd = newEnd;
+    } else if (hasRegion() && loopStart >= q.start && loopEnd <= oldEnd && loopEnd > newEnd) {
+        if (loopStart < newEnd) loopEnd = newEnd;
+        else {
+            loopStart = q.start;
+            loopEnd = newEnd;
+        }
     }
     q.bars = (uint16_t)bars;
     seqLastBars = (uint16_t)std::min<uint32_t>(bars, SongSeq::kMaxBars);

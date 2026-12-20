@@ -664,9 +664,11 @@ void SongEngine::Impl::rebuild() {
         relinkReq_.store(true);
     }
     Arrangement a;
+    uint32_t relaid = UINT32_MAX;
     if (seqMode_.load() != kSeqOff) {
         /* Live or song mode: the sequences in the order the plan plays them. */
         std::lock_guard<std::mutex> pl(planMutex_);
+        relaid = planRelength();
         a = planArrangement(song_.samplesPerBar(sampleRate_));
     } else {
         a = flatten(song_);
@@ -692,6 +694,16 @@ void SongEngine::Impl::rebuild() {
         pan_[t].store(tr.pan);
     }
     ringMask_.store(ring, std::memory_order_relaxed);
+    /* A sequence's new length under the plan, from where it changed; the
+     * loop moved under a playing timeline, once it rests (a region dragged,
+     * EDIT's length turned): the ring went round the old one. */
+    if (relaid != UINT32_MAX && playing()) {
+        remixAt_.store(relaid);
+        remixReq_.store(true, std::memory_order_release);
+    }
+    if (relaid == UINT32_MAX && seqMode_.load() == kSeqOff && playing() && !liveOn_.load() &&
+        (a.loopA != loopA_.load() || a.loopB != loopB_.load() || a.loop != loop_.load()))
+        moved = true;
     if (switched || moved) {
         remixAtUs_.store(switched ? 0 : p.nowUs() + kRemixRestUs, std::memory_order_relaxed);
         remixReq_.store(true, std::memory_order_release);
@@ -1038,6 +1050,7 @@ void SongEngine::Impl::startPlayback(uint32_t fromBar) {
 
 void SongEngine::Impl::endPlayback() {
     lastFillUs_ = 0;
+    endLiveFreeze("the song stopped");
     /* A take this playback ran lands before the sequencer stops: where
      * the song is when it stops is where the take ends. */
     if (takeBound_) {

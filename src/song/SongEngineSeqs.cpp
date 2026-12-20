@@ -14,6 +14,8 @@
 
 #include "SongEngineImpl.hpp"
 
+#include <memory>
+
 namespace crosspad {
 
 namespace {
@@ -96,6 +98,35 @@ void SongEngine::Impl::planExtend(uint32_t until) {
     }
 }
 
+uint32_t SongEngine::Impl::planRelength() {
+    if (!planSpb_) return UINT32_MAX;
+    const uint32_t soonest = pos_.load() + sampleRate_ * kLaunchLeadMs / 1000;
+    uint32_t from = UINT32_MAX;
+    for (size_t i = 0; i < plan_.size(); ++i) {
+        PlanStep& st = plan_[i];
+        if (from != UINT32_MAX) {
+            const uint32_t dst = plan_[i - 1].dst + plan_[i - 1].len;
+            if (queued_ >= 0 && st.dst == queuedAt_) queuedAt_ = dst;
+            st.dst = dst;
+        }
+        if (st.slot < 0 || st.dst + st.len <= soonest) continue;
+        const SongSeq& q = song_.seqs[st.slot];
+        const uint32_t full = q.bars * planSpb_;
+        if (!q.used() || full == st.full) continue;
+        /* A pass a launch cut short keeps its line, unless it now ends sooner;
+         * one the playhead is already past the new end of ends at once. */
+        const bool cut = st.len + st.phase < st.full;
+        uint32_t len = full > st.phase ? full - st.phase : 0;
+        if (cut) len = std::min(len, st.len);
+        if (st.dst + len < soonest) len = soonest - st.dst;
+        st.full = full;
+        if (len == st.len) continue;
+        from = std::min(from, st.dst + std::min(len, st.len));
+        st.len = len;
+    }
+    return from;
+}
+
 Arrangement SongEngine::Impl::planArrangement(uint32_t spb) {
     /* A tempo changed under the plan: the same bars, at the new length. */
     if (planSpb_ && spb && planSpb_ != spb) {
@@ -112,10 +143,12 @@ Arrangement SongEngine::Impl::planArrangement(uint32_t spb) {
     if (spb) planSpb_ = spb;
 
     /* The whole timeline, every sequence in it and no loop region. */
-    AudioSong whole = song_;
-    whole.loopStart = whole.loopEnd = 0;
-    whole.length = std::max(whole.playEnd(), whole.seqsEnd());
-    const Arrangement src = flatten(whole);
+    /* On the heap: a song is 2 kB, and a CDC verb's commit runs this on the
+     * 4 kB main task (a stack overflow there in live mode). */
+    const auto whole = std::make_unique<AudioSong>(song_);
+    whole->loopStart = whole->loopEnd = 0;
+    whole->length = std::max(whole->playEnd(), whole->seqsEnd());
+    const Arrangement src = flatten(*whole);
 
     Arrangement a;
     a.samplesPerBar = src.samplesPerBar;

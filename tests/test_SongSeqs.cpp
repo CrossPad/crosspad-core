@@ -72,6 +72,35 @@ TEST_CASE("SongSeqs: shorter hides clips, longer brings them back, then moves th
     REQUIRE(s.seqLastBars == 6);
 }
 
+TEST_CASE("SongSeqs: the loop goes with a sequence's length", "[song][seqs]") {
+    AudioSong s = threeSeqs();
+    s.loopStart = 4;                             // round all of slot 5 (bars 4-6)
+    s.loopEnd = 6;
+    REQUIRE(s.seqSetBars(5, 1, kSpb));
+    REQUIRE((s.loopStart == 4 && s.loopEnd == 5));
+    REQUIRE(s.seqSetBars(5, 4, kSpb));          // 1 bar to 4: the loop is 4 bars, slot 2 moves on
+    REQUIRE((s.loopStart == 4 && s.loopEnd == 8));
+    REQUIRE(s.seqs[2].start == 8);
+
+    s.loopStart = 9;                             // on slot 2, which slot 5 pushes later
+    s.loopEnd = 11;
+    REQUIRE(s.seqSetBars(5, 6, kSpb));
+    REQUIRE(s.seqs[2].start == 10);
+    REQUIRE((s.loopStart == 11 && s.loopEnd == 13));
+
+    s.loopStart = 6;                             // inside slot 5 (bars 4-10), past a shorter end
+    s.loopEnd = 8;
+    REQUIRE(s.seqSetBars(5, 3, kSpb));
+    REQUIRE((s.loopStart == 6 && s.loopEnd == 7));
+    REQUIRE(s.seqSetBars(5, 1, kSpb));          // nothing of it left: round the sequence
+    REQUIRE((s.loopStart == 4 && s.loopEnd == 5));
+
+    s.loopStart = 0;                             // round another sequence: untouched
+    s.loopEnd = 4;
+    REQUIRE(s.seqSetBars(5, 2, kSpb));
+    REQUIRE((s.loopStart == 0 && s.loopEnd == 4));
+}
+
 TEST_CASE("SongSeqs: bars inserted into a sequence make it longer", "[song][seqs]") {
     AudioSong s = threeSeqs();
     s.insertBars(4, 3, kSpb);                    // the first bar of slot 5

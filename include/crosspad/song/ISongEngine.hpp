@@ -462,6 +462,19 @@ public:
     /// the live one (AudioSong::liveKit): the kits' engine would render
     /// another track's kit.
     virtual bool freezeTrack(uint8_t track) { (void)track; return false; }
+    /// Freeze seq track @p track while the song plays: the next pass of the
+    /// loop region, recorded from its engine as it is heard -- nothing stops,
+    /// nothing goes quiet -- and installed as its freeze (SongTrack::freeze,
+    /// one block over the region) once the pass is on the card. The track
+    /// stays armed and live; moving ARM or the kits' engine off it afterwards
+    /// plays the freeze. Fingers on its engine during the pass are in the
+    /// take. Stopping the song, PLAY, a take or an open cancel it. Poll
+    /// bounceStatus() and freezeState(). Recorded at unity: the track's fader,
+    /// which its engine plays at, is taken back out (the freeze plays under it
+    /// again); its pan is not. False unless the song plays a loop region, the
+    /// track is heard and its engine plays it (AudioSong::liveRoute()), and
+    /// no bounce or freeze runs.
+    virtual bool freezeTrackLive(uint8_t track) { (void)track; return false; }
     /// What @p track plays as now (FreezeState).
     virtual FreezeState freezeState(uint8_t track) { (void)track; return FreezeState::None; }
     virtual BounceStatus bounceStatus() = 0;

@@ -114,6 +114,7 @@ public:
     bool bounceScene(uint8_t scene, uint8_t track) override;
     bool bounceSeqTrack(uint8_t track) override;
     bool freezeTrack(uint8_t track) override;
+    bool freezeTrackLive(uint8_t track) override;
     FreezeState freezeState(uint8_t track) override;
     uint32_t playEndBars() override;
     bool liveStart() override;

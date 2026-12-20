@@ -176,3 +176,50 @@ TEST_CASE("song engine seqs: Arrange's play goes back to the timeline", "[song][
     CHECK(std::fabs(u.left[100] - 0.5f) < 0.01f);                // the timeline's bar 1: A
     r.engine->stop();
 }
+
+TEST_CASE("song engine seqs: a sequence made longer while it plays goes round all of it", "[song][seqs]") {
+    Rig r;
+    twoSeqs(r);
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        REQUIRE(r.engine->song().seqSetBars(1, 1, kSpb));          // B: one bar of b.wav
+    }
+    r.engine->commit();
+    REQUIRE(r.engine->seqLaunch(1));
+    REQUIRE(waitFor([&] { return r.engine->playing(); }));
+    Tape t{r};
+    t.run(kSpb / 2);
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        REQUIRE(r.engine->song().seqSetBars(1, 4, kSpb));          // 1 bar to 4 in its first pass
+    }
+    r.engine->commit();
+    t.run(kSpb);
+    ISongEngine::SeqState st;
+    REQUIRE(r.engine->seqState(st));
+    CHECK(st.slot == 1);
+    CHECK(st.pass == 0);                                           // not round at bar 1
+    CHECK(st.seqBars > 1.0);
+    t.run(kSpb * 3);
+    REQUIRE(t.left.size() > kSpb * 4 + kSpb / 4);
+    CHECK(std::fabs(t.left[kSpb + kSpb / 2] - 0.25f) < 0.01f);  // b.wav's second bar
+    CHECK(std::fabs(t.left[kSpb * 3]) < 0.01f);                   // the two bars past it: silence
+    CHECK(std::fabs(t.left[kSpb * 4 + kSpb / 4] - 0.25f) < 0.01f); // round again at bar 4
+    CHECK(r.engine->underruns() == 0);
+
+    /* Shorter than where the playhead is: that pass ends at once. */
+    REQUIRE(r.engine->seqState(st));
+    REQUIRE(st.seqBars > 0.0);
+    const uint16_t was = st.pass;
+    t.run(kSpb + kSpb / 2);                                        // past bar 1 of this pass
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        REQUIRE(r.engine->song().seqSetBars(1, 1, kSpb));
+    }
+    r.engine->commit();
+    t.run(kSpb / 4);
+    REQUIRE(r.engine->seqState(st));
+    CHECK(st.pass == was + 1);                                     // the next pass, one bar long
+    CHECK(st.seqBars < 1.0);
+    r.engine->stop();
+}

@@ -2,7 +2,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include "crosspad/sequencer/MetronomeNode.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -239,4 +241,23 @@ TEST_CASE("metronome: a loop made shorter under the playhead keeps the beat", "[
     REQUIRE(m.positionSamples() == 24000);
     render(m);
     REQUIRE(m.positionSamples() == 24000 + kBlock);
+}
+
+TEST_CASE("metronome: each click sound is heard, and an unknown one is the click", "[metronome]") {
+    for (const ClickSound s : {ClickSound::Click, ClickSound::Wood, ClickSound::Hat}) {
+        MetronomeNode m;
+        prepared(m);
+        m.setSound(s);
+        REQUIRE(m.sound() == s);
+        m.startAt(0);
+        std::vector<float> out(kBlock * 2, 0.0f);
+        m.mix(out.data(), kBlock);
+        float peak = 0.0f;
+        for (float v : out) peak = std::max(peak, std::fabs(v));
+        CHECK(peak > 0.01f);
+        CHECK(peak < 1.0f);
+    }
+    MetronomeNode m;
+    m.setSound(ClickSound::Count);
+    CHECK(m.sound() == ClickSound::Click);
 }

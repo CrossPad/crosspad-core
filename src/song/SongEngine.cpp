@@ -251,6 +251,7 @@ void SongEngine::Impl::worker() {
             workerAt_.store(AtTake, std::memory_order_relaxed);
             serviceTake();
             seqKeepAhead();
+            serviceLiveFreeze();
             workerAt_.store(AtFill, std::memory_order_relaxed);
             const int64_t t0 = p.nowUs();
             fillRings();
@@ -265,6 +266,7 @@ void SongEngine::Impl::worker() {
             }
             workerAt_.store(AtOther, std::memory_order_relaxed);
         } else {
+            if (bLive_.load()) endLiveFreeze("the song stopped");
             backgroundStep(false);
         }
     }
@@ -326,6 +328,7 @@ uint32_t SongEngine::openGeneration() const { return impl_->openGeneration(); }
 bool SongEngine::bounceScene(uint8_t scene, uint8_t track) { return impl_->bounceScene(scene, track); }
 bool SongEngine::bounceSeqTrack(uint8_t track) { return impl_->bounceSeqTrack(track); }
 bool SongEngine::freezeTrack(uint8_t track) { return impl_->freezeTrack(track); }
+bool SongEngine::freezeTrackLive(uint8_t track) { return impl_->freezeTrackLive(track); }
 FreezeState SongEngine::freezeState(uint8_t track) { return impl_->freezeState(track); }
 uint32_t SongEngine::playEndBars() { return impl_->playEndBars(); }
 BounceStatus SongEngine::bounceStatus() { return impl_->bounceStatus(); }
