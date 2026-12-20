@@ -64,17 +64,11 @@ bool SongEngine::Impl::openSeqEdit(uint8_t track, uint32_t bar, uint8_t scene) {
         if (adopted) commit();
         return false;
     }
-    seq_.clearSeq(scene, 127);
-    seq_.setSceneBars(scene, notes ? (uint8_t)notes->bars : PatternSequencer::kDefaultBars);
-    if (notes) {
-        for (const SeqNote& n : notes->notes)
-            seq_.addEventTicks(scene, n.tick, n.pad, n.vel, n.len, PadPerformance::unpack(n.perf));
-    }
+    editScene_ = scene;
+    loadSeqEditScene(notes);
     editTrack_ = track;
     editBar_ = i >= 0 ? tr.clips[(size_t)i].bar : bar;
-    editScene_ = scene;
     editBound_ = i >= 0;
-    editGen_ = seq_.editGeneration();
     /* The view plays the scene on its own clock: through the track's kit. */
     seq_.setSceneRoute((uint8_t)std::max(0, song_.engineRoute(track)));
     logf(false, "seq view: T%u bar %u, %s: %u notes into scene %u", (unsigned)track + 1,
@@ -84,21 +78,44 @@ bool SongEngine::Impl::openSeqEdit(uint8_t track, uint32_t bar, uint8_t scene) {
     return true;
 }
 
-/// The scene back onto the block it edits. Not while the seq view's REC
-/// runs -- every hit would be a commit -- unless the view is letting go.
+void SongEngine::Impl::loadSeqEditScene(const SeqPatternPtr& notes) {
+    seq_.clearSeq(editScene_, 127);
+    seq_.setSceneBars(editScene_, notes ? (uint8_t)notes->bars : PatternSequencer::kDefaultBars);
+    if (notes) {
+        for (const SeqNote& n : notes->notes)
+            seq_.addEventTicks(editScene_, n.tick, n.pad, n.vel, n.len, PadPerformance::unpack(n.perf));
+    }
+    editNotes_ = notes;
+    editGen_ = seq_.editGeneration();
+    editSnap_ = snapGen_.load();
+}
+
+/// The scene back onto the block it edits -- or, the block changed from
+/// outside the view (Arrange's DUB or REC landing in it, an undo), the
+/// block into the scene: the song's notes win over a copy of what they
+/// were. Not while the seq view's REC runs -- every hit would be a commit --
+/// unless the view is letting go.
 void SongEngine::Impl::syncSeqEditNow(bool evenRecording) {
-    if (editTrack_ < 0 || seq_.editGeneration() == editGen_) return;
+    if (editTrack_ < 0) return;
+    if (seq_.editGeneration() == editGen_ && snapGen_.load() == editSnap_) return;
     if (!evenRecording && seq_.isRecording()) return;
     std::lock_guard<std::recursive_mutex> l(songMutex_);
     if (editTrack_ < 0) return;
-    editGen_ = seq_.editGeneration();
+    editSnap_ = snapGen_.load();
     const int track = editTrack_.load();
     SongTrack& tr = song_.tracks[track];
     if (!tr.inUse || tr.kind != TrackKind::Seq) { editTrack_ = -1; return; }
-    const SeqPatternPtr now = scenePattern(editScene_);
     int i = -1;
     for (size_t k = 0; k < tr.clips.size() && i < 0; ++k)
         if (tr.clips[k].bar == editBar_) i = (int)k;
+    if (i >= 0 && !samePattern(tr.clips[(size_t)i].notes, editNotes_)) {
+        loadSeqEditScene(tr.clips[(size_t)i].notes);
+        editBound_ = true;
+        return;
+    }
+    if (seq_.editGeneration() == editGen_) return;
+    editGen_ = seq_.editGeneration();
+    const SeqPatternPtr now = scenePattern(editScene_);
     if (i < 0) {
         /* The block went (deleted, undone) while it was being edited:
          * nothing is put back in its place. */
@@ -114,6 +131,7 @@ void SongEngine::Impl::syncSeqEditNow(bool evenRecording) {
         c.notes = now;
         song_.addClip(track, c);
         editBound_ = true;
+        editNotes_ = now;
         commit();
         return;
     }
@@ -136,6 +154,7 @@ void SongEngine::Impl::syncSeqEditNow(bool evenRecording) {
         else if (c.bars % c.notes->bars == 0 && want > c.bars) c.bars = (uint16_t)want;
     }
     c.notes = now;
+    editNotes_ = now;
     commit();
 }
 
@@ -194,6 +213,7 @@ bool SongEngine::Impl::openTake(SyncTake take, uint32_t fromBar) {
     takeReplaced_ = false;
     takeLaps_ = 0;
     takeNotes_.clear();
+    takeLandAt_ = 0;
     takeHorizon_ = !takeCycle_;
     takeRecMute_ = take == SyncTake::Record;
     seqTake_.store(take);
@@ -286,17 +306,34 @@ void SongEngine::Impl::serviceTake() {
      * The notes wait in the sequencer for the next pass. */
     std::unique_lock<std::recursive_mutex> l(songMutex_, std::try_to_lock);
     if (!l.owns_lock() || seqTake_.load() == SyncTake::None) return;
+    const size_t had = takeNotes_.size();
     seq_.takeSongNotes(takeNotes_, false);
     const uint16_t laps = seq_.songTakeLaps();
-    if (takeCycle_ && laps != takeLaps_) landLaps(laps);
+    if (takeCycle_ && laps != takeLaps_) { landLaps(laps, true); return; }
+    /* A DUB replaces nothing, so its hits need not wait for the lap (or,
+     * with no cycle, for STOP): they land as they are let go, a burst in
+     * one commit, and the block and the seq view show them while the take
+     * runs. So does a REC once its first pass has replaced the region --
+     * every pass after it is dubbed in. A REC's first pass still lands
+     * whole at its lap: what it replaces is not known before. */
+    if (takeNotes_.empty() || (seqTake_.load() != SyncTake::Overdub && !takeReplaced_)) return;
+    const int64_t now = p.nowUs();
+    if (takeNotes_.size() != had && had == 0) takeLandAt_ = now + kDubLandUs;
+    if (now < takeLandAt_) return;
+    landTake(takeNotes_, false, 0, 0);
+    takeNotes_.clear();
 }
 
 /// Every lap before @p upto lands, one pass each: a REC's first pass with
 /// notes replaces the region, every pass after it is dubbed in -- and
 /// once the first has landed the track is heard, so the next lap plays
-/// along with what was just played. Caller holds songMutex_.
-void SongEngine::Impl::landLaps(uint16_t upto) {
+/// along with what was just played. @p playing (the worker, the song going
+/// round): the map goes to the sequencer at once, and what of the last pass
+/// the head has just passed is struck late -- landed after the wrap, a beat
+/// one was otherwise heard a lap later. Caller holds songMutex_.
+void SongEngine::Impl::landLaps(uint16_t upto, bool playing) {
     const uint32_t spb = song_.samplesPerBar(sampleRate_);
+    std::vector<PatternSequencer::SongTakeNote> last;
     for (; takeLaps_ != upto; ++takeLaps_) {
         std::vector<PatternSequencer::SongTakeNote> pass, rest;
         for (const auto& n : takeNotes_) (n.lap == takeLaps_ ? pass : rest).push_back(n);
@@ -306,12 +343,21 @@ void SongEngine::Impl::landLaps(uint16_t upto) {
         /* A region's first pass replaces the region; round the whole song, to the
          * bar of its last note, as a take without a cycle does. */
         const uint32_t to = takeWhole_ ? from : takeCycleB_ * spb;
-        if (landTake(pass, replace, from, to) && replace) {
+        const bool landed = landTake(pass, replace, from, to);
+        if (landed && replace) {
             takeReplaced_ = true;
             takeRecMute_ = false;
             applySeqSound();
         }
+        if (takeLaps_ + 1 == upto) last = landed ? std::move(pass) : std::vector<PatternSequencer::SongTakeNote>{};
     }
+    const int route = takeTrack_ >= 0 ? song_.liveRoute(takeTrack_) : -1;
+    if (!playing || last.empty() || route < 0 || !syncing_.load() || play_.load() != Play::Running) return;
+    pushSeqMap();
+    std::vector<PatternSequencer::SongNote> notes;
+    notes.reserve(last.size());
+    for (const auto& n : last) notes.push_back({n.pos, n.len, n.pad, n.vel, n.perf});
+    seq_.strikePassed((uint8_t)route, notes, sampleRate_ * kPassedStrikeMs / 1000);
 }
 
 /// A stretch of the take onto the track: REC as blocks from the bar
@@ -406,7 +452,7 @@ void SongEngine::Impl::finishTake() {
     const uint32_t spb = song_.samplesPerBar(sampleRate_);
     if (takeCycle_) {
         const uint16_t laps = seq_.songTakeLaps();
-        if (laps != takeLaps_) landLaps(laps);
+        if (laps != takeLaps_) landLaps(laps, false);
     }
     const uint32_t from = takeCycle_ && takeLaps_ ? takeCycleA_ * spb : takeFrom_;
     landTake(takeNotes_, take == SyncTake::Record && !takeReplaced_, from, from);

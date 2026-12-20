@@ -16,6 +16,8 @@ struct SharedSettingsSnapshot {
     bool usbSerialGuard;
     bool enableBLE;
     decltype(AudioEngineSettings::sampleRate) sampleRate;
+    uint8_t midiClockSource;     // the rig the device sits in, not the firmware
+    uint8_t midiClockFallback;
 };
 
 SharedSettingsSnapshot captureSharedSettings(const CrosspadSettings& s);

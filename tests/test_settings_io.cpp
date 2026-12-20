@@ -397,6 +397,42 @@ TEST_CASE("SettingsIo: out-of-range values are clamped", "[settings][io]") {
 #endif
 }
 
+TEST_CASE("SettingsIo: pad brightness keeps its whole 0-255 range", "[settings][io]") {
+    // The pad LEDs dim by this value over 255 and both sliders run to 255, so a
+    // backup has to bring back anything the sliders can set.
+    REQUIRE(kPadBrightnessMax == 255);
+
+    for (int level : {0, 60, 100, 101, 128, 200, 255}) {
+        TempFile file("cp_io_pad_brightness.json");
+        CrosspadSettings src = snapshot();
+        src.RGBbrightness = (uint8_t)level;
+        REQUIRE(settingsExportAll(src, file.c_str()).ok);
+
+        CrosspadSettings dst = snapshot();
+        dst.RGBbrightness = 7;
+        REQUIRE(settingsImportAll(dst, file.c_str()).ok);
+        CAPTURE(level);
+        CHECK((int)dst.RGBbrightness == level);
+    }
+}
+
+TEST_CASE("SettingsIo: a pad brightness outside 0-255 is clamped, not wrapped", "[settings][io]") {
+    TempFile file("cp_io_pad_brightness_clamp.json");
+    CrosspadSettings dst = snapshot();
+
+    writeRaw(file.c_str(),
+             "{\"kind\":\"crosspad-settings\",\"version\":2,"
+             "\"settings\":{\"RGBbrightness\":300}}");
+    REQUIRE(settingsImportAll(dst, file.c_str()).ok);
+    CHECK((int)dst.RGBbrightness == (int)kPadBrightnessMax);   // 300 as a byte would be 44
+
+    writeRaw(file.c_str(),
+             "{\"kind\":\"crosspad-settings\",\"version\":2,"
+             "\"settings\":{\"RGBbrightness\":-20}}");
+    REQUIRE(settingsImportAll(dst, file.c_str()).ok);
+    CHECK((int)dst.RGBbrightness == 0);
+}
+
 TEST_CASE("SettingsIo: pad import leaves everything else alone", "[settings][io]") {
     TempFile file("cp_io_pads_only.json");
 

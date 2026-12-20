@@ -187,6 +187,23 @@ public:
     float   getSceneEventLength(uint8_t s, uint16_t i) const {
         return engine_ ? engine_->sceneEventLength(s, i) : 0.0f;
     }
+    bool    getSceneNote(uint8_t s, uint16_t i, uint32_t& ticks, uint32_t& lenTicks,
+                         uint8_t& pad, uint8_t& vel) const {
+        return engine_ ? engine_->sceneNote(s, i, ticks, lenTicks, pad, vel) : false;
+    }
+    int     addSceneNote(uint8_t s, uint32_t ticks, uint8_t pad, uint8_t vel, uint32_t lenTicks) {
+        return engine_ ? engine_->addSceneNote(s, ticks, pad, vel, lenTicks) : -1;
+    }
+    bool    removeSceneNote(uint8_t s, uint16_t i) { return engine_ ? engine_->removeSceneNote(s, i) : false; }
+    bool    setSceneNote(uint8_t s, uint16_t i, uint32_t ticks, uint8_t vel, uint32_t lenTicks) {
+        return engine_ ? engine_->setSceneNote(s, i, ticks, vel, lenTicks) : false;
+    }
+    void    setPadMuted(uint8_t pad, bool m) { if (engine_) engine_->setPadMuted(pad, m); }
+    bool    isPadMuted(uint8_t pad) const    { return engine_ && engine_->padMuted(pad); }
+    void    setSoloPad(uint8_t pad)          { if (engine_) engine_->setSoloPad(pad); }
+    uint8_t getSoloPad() const               { return engine_ ? engine_->soloPad() : Limits::NO_SOLO; }
+    void    setQuantizeStrength(uint8_t pct) { if (engine_) engine_->setQuantizeStrength(pct); }
+    uint8_t getQuantizeStrength() const      { return engine_ ? engine_->quantizeStrength() : 100; }
     bool    doubleScene(uint8_t s) { return engine_ ? engine_->doubleScene(s) : false; }
     bool    halveScene(uint8_t s)  { return engine_ ? engine_->halveScene(s) : false; }
     void    setErasing(bool on)    { if (engine_) engine_->setErasing(on); }
@@ -204,10 +221,14 @@ public:
     float   getClickLevel() const        { return engine_ ? engine_->clickLevel() : 0.0f; }
     void    setClickDivision(uint8_t d)  { if (engine_) engine_->setClickDivision(d); }
     uint8_t getClickDivision() const     { return engine_ ? engine_->clickDivision() : 1; }
+    void       setClickSound(ClickSound c) { if (engine_) engine_->setClickSound(c); }
+    ClickSound getClickSound() const       { return engine_ ? engine_->clickSound() : ClickSound::Click; }
     void    setSwing(uint8_t pct)   { if (engine_) engine_->setSwing(pct); }
     uint8_t getSwing() const        { return engine_ ? engine_->swing() : 0; }
     void    setSwingPerBeat(uint8_t n) { if (engine_) engine_->setSwingPerBeat(n); }
     uint8_t getSwingPerBeat() const { return engine_ ? engine_->swingPerBeat() : 2; }
+    void     setSwingPads(uint16_t mask) { if (engine_) engine_->setSwingPads(mask); }
+    uint16_t getSwingPads() const        { return engine_ ? engine_->swingPads() : 0xFFFF; }
 
     // ---------- song ----------
     uint8_t getSongLength() const  { return engine_ ? engine_->songLength() : 0; }

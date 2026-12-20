@@ -19,11 +19,22 @@ void SongEngine::Impl::rtCapture(const float* bus, uint32_t frames) {
     if (pr > padsPeak_[1].load(std::memory_order_relaxed)) padsPeak_[1].store(pr, std::memory_order_relaxed);
     if (!bArmed_.load(std::memory_order_seq_cst)) return;
     if (!bCapturing_) {
-        /* Start on the block in which the clock started, so sample 0 of
-         * the file is beat one of the scene. */
-        MetronomeNode& clk = clk_;
-        const uint32_t at = clk.positionSamples();
-        if (!clk.running() || clk.countingIn() || at == 0 || at > frames) return;
+        if (bLive_.load(std::memory_order_relaxed)) {
+            /* A live freeze: on the block the loop region starts again in,
+             * from its first sample -- the song has mixed this block, so
+             * pos_ is where it ends. */
+            if (play_.load(std::memory_order_relaxed) != Play::Running) return;
+            const uint32_t la = loopA_.load(std::memory_order_relaxed);
+            const uint32_t pos = pos_.load(std::memory_order_relaxed);
+            if (pos < la || pos - la > frames) return;
+            bSkip_ = frames - (pos - la);
+        } else {
+            /* Start on the block in which the clock started, so sample 0 of
+             * the file is beat one of the scene. */
+            MetronomeNode& clk = clk_;
+            const uint32_t at = clk.positionSamples();
+            if (!clk.running() || clk.countingIn() || at == 0 || at > frames) return;
+        }
         bCapturing_ = true;
     }
     /* A freeze's run-in: played, so it rings into what is recorded, and
@@ -38,8 +49,9 @@ void SongEngine::Impl::rtCapture(const float* bus, uint32_t frames) {
     if (n * 2 > capture_.size()) { bOverflow_.store(true); return; }
     int16_t* dst = capture_.data();
     bus += off * 2;
+    const float scale = 32767.0f * bGain_;
     for (uint32_t i = 0; i < n * 2; ++i) {
-        float v = bus[i] * 32767.0f;
+        float v = bus[i] * scale;
         dst[i] = (int16_t)(v > 32767.0f ? 32767.0f : (v < -32768.0f ? -32768.0f : v));
     }
     if (bRing_.push(dst, n) < n) bOverflow_.store(true);
@@ -97,6 +109,168 @@ bool SongEngine::Impl::freezeTrack(uint8_t track) {
         key = seqKey(song_, track);
     }
     return requestBounce(scene, track, to - from, from, key);
+}
+
+bool SongEngine::Impl::freezeTrackLive(uint8_t track) {
+    if (track >= kTracks || !ensureWorker()) return false;
+    if (play_.load() != Play::Running || liveOn_.load()) return false;
+    uint32_t key = 0, bar = 0, bars = 0;
+    float gain = 1.0f;
+    {
+        std::lock_guard<std::recursive_mutex> l(songMutex_);
+        const SongTrack& t = song_.tracks[track];
+        if (!t.inUse || t.kind != TrackKind::Seq || song_.liveRoute(track) < 0) return false;
+        /* Muted it is silence, and its freeze would be too. */
+        if (!song_.loop || !song_.hasRegion() || song_.silenced(track)) return false;
+        key = seqKey(song_, track);
+        /* Its engine plays at the track's fader while the song plays
+         * (applySeqSound()), and the freeze is put under that fader again:
+         * recorded at unity. */
+        gain = t.volume > 0.01f ? 1.0f / t.volume : 1.0f;
+        bar = song_.loopStart;
+        bars = song_.loopEnd - song_.loopStart;
+    }
+    if (busy_.exchange(true)) return false;
+    {
+        std::lock_guard<std::mutex> l(statusMutex_);
+        status_ = BounceStatus{};
+        status_.state = BounceState::Running;
+        status_.pieces = 1;
+    }
+    bTrack_ = track;
+    bFreeze_ = true;
+    bToAudio_ = false;
+    bFreezeKey_ = key;
+    liveBar_ = bar;
+    liveBars_ = bars;
+    liveGain_ = gain;
+    bCancel_.store(false);
+    bLive_.store(true);
+    p.wake();
+    return true;
+}
+
+void SongEngine::Impl::serviceLiveFreeze() {
+    if (!bLive_.load()) return;
+    if (bCancel_.load()) { endLiveFreeze("cancelled"); return; }
+    if (!liveOpen_) {
+        int route = 0;
+        uint32_t total = 0;
+        AudioSong where;   // the song's folder, for a sound named inside it
+        std::string sound, dir;
+        {
+            std::lock_guard<std::recursive_mutex> l(songMutex_);
+            route = song_.liveRoute(bTrack_);
+            total = liveBars_ * song_.samplesPerBar(sampleRate_);
+            where.dir = song_.dir;
+            sound = seq_track_sound(song_, bTrack_);
+            dir = song_.clipPath(kFreezeDir);
+            for (uint32_t salt = 0; salt < 64; ++salt) {
+                char name[40];
+                std::snprintf(name, sizeof(name), "%s/FRZ%08X.wav", kFreezeDir,
+                              (unsigned)(bFreezeKey_ ^ (uint32_t)p.nowUs() ^ salt * 2654435761u));
+                liveFile_ = name;
+                livePath_ = song_.clipPath(liveFile_);
+                if (!fsx::exists(livePath_)) break;
+            }
+        }
+        liveOpen_ = true;
+        if (route < 0) { endLiveFreeze("its engine plays another track"); return; }
+        liveKit_ = sound_identity(where, sound, cardHashReader());
+        fsx::makeDir(dir);
+        if (!io_) { endLiveFreeze("not enough memory"); return; }
+        if (!liveW_.open((livePath_ + ".part").c_str(), sampleRate_, 2)) { endLiveFreeze("card write failed"); return; }
+        if (!bRing_.alloc(sz.bounceRingFrames, kBounceMinFrames)) { endLiveFreeze("not enough memory"); return; }
+        if (!liveW_.reserve(total)) { endLiveFreeze("card full"); return; }
+        {
+            std::lock_guard<std::mutex> l(statusMutex_);
+            status_.framesTotal = total;
+            status_.file = liveFile_;
+        }
+        /* Up to a pass to wait for the region's start, the pass, and slack. */
+        liveDeadline_ = p.nowUs() + (int64_t)total * 2 * 1000000 / sampleRate_ + 3000000;
+        liveDone_ = 0;
+        liveTotal_ = total;
+        p.beginRouteListen((uint8_t)route);
+        bLeft_ = total;
+        bSkip_ = 0;
+        bGain_ = liveGain_;
+        bCapturing_ = false;
+        bOverflow_.store(false);
+        bDone_.store(false);
+        bArmed_.store(true, std::memory_order_seq_cst);
+        return;
+    }
+    if (bOverflow_.load()) { endLiveFreeze("card too slow"); return; }
+    /* A few whole pieces a pass of the loop, each ending on a 4 kB boundary
+     * of the file (runBounce()): the song's ring is filled between them. */
+    for (int k = 0; k < 4; ++k) {
+        const uint32_t want = liveDone_ ? sz.chunkFrames : firstChunkFrames();
+        const uint32_t n = bRing_.used() >= want || bDone_.load() ? bRing_.pop(io_, want) : 0;
+        if (!n) break;
+        if (!p.writeIo(liveW_.stream(), io_, n * 4)) { endLiveFreeze("card write failed"); return; }
+        liveW_.advance(n);
+        liveDone_ += n;
+        std::lock_guard<std::mutex> l(statusMutex_);
+        status_.framesDone = liveDone_;
+    }
+    if (bDone_.load() && !bRing_.used()) { endLiveFreeze(nullptr); return; }
+    if (p.nowUs() > liveDeadline_) endLiveFreeze("timed out");
+}
+
+void SongEngine::Impl::endLiveFreeze(const char* error) {
+    if (!bLive_.load()) return;
+    const bool wasOpen = liveOpen_;
+    bArmed_.store(false, std::memory_order_seq_cst);
+    if (wasOpen) {
+        p.endPadsCapture();
+        waitRtOut();
+        bRing_.release();
+    }
+    const bool hadFile = liveW_.isOpen();
+    const bool closed = !hadFile || liveW_.close();
+    const std::string part = livePath_ + ".part";
+    if (!error && !closed) error = "card write failed";
+    if (!error && liveDone_ != liveTotal_) error = "take incomplete";
+    if (!error && !fsx::rename(part, livePath_)) error = "card write failed";
+    if (error) {
+        if (hadFile) std::remove(part.c_str());
+        logf(true, "live freeze of track %u failed: %s", (unsigned)(bTrack_ + 1), error);
+        setStatus(BounceState::Failed, error);
+    } else {
+        {
+            std::lock_guard<std::recursive_mutex> l(songMutex_);
+            SongTrack& tr = song_.tracks[bTrack_];
+            if (tr.kind == TrackKind::Seq) {
+                std::vector<std::string> old;
+                for (const auto& c : tr.freeze) old.push_back(c.file);
+                SongClip c;
+                c.file = liveFile_;
+                c.bar = liveBar_;
+                c.bars = (uint16_t)liveBars_;
+                tr.freeze.assign(1, c);
+                tr.freezeKey = bFreezeKey_;
+                tr.freezeKit = liveKit_;
+                sweepFreezeFiles(old);
+                rebuild();
+                logf(false, "froze track %u live: %u frames", (unsigned)(bTrack_ + 1), (unsigned)liveDone_);
+            } else {
+                std::remove(livePath_.c_str());
+                error = "the track is not a seq track any more";
+            }
+        }
+        if (error) setStatus(BounceState::Failed, error);
+        else {
+            /* Saved at the stop: not while the song streams (worker()). */
+            saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
+            saveReq_.store(true);
+            setStatus(BounceState::Done, "");
+        }
+    }
+    liveOpen_ = false;
+    bFreeze_ = false;
+    bLive_.store(false);
+    busy_.store(false);
 }
 
 FreezeState SongEngine::Impl::freezeState(uint8_t track) {
@@ -428,24 +602,6 @@ void SongEngine::Impl::runFreeze() {
             setStatus(BounceState::Failed, "the track is not a seq track any more");
             return;
         }
-        /* What the track played before and plays no longer: one of 2.9's
-         * whole-track files, or a render no track names now -- in a freeze,
-         * or as a bounced track's audio -- nor an undo or redo step would
-         * put back (a deleted track's freeze comes back with it). */
-        auto named = [&](const std::string& f) {
-            for (const auto& other : song_.tracks) {
-                for (const auto& c : other.freeze)
-                    if (c.file == f) return true;
-                for (const auto& c : other.clips)
-                    if (c.file == f) return true;
-            }
-            for (const auto* stack : {&undo_, &redo_})
-                for (const Snapshot& st : *stack)
-                    for (const TrackSide& sd : st.side)
-                        for (const auto& c : sd.freeze)
-                            if (c.file == f) return true;
-            return false;
-        };
         std::vector<std::string> old;
         for (const auto& c : tr.freeze) old.push_back(c.file);
         if (bToAudio_) {
@@ -458,13 +614,7 @@ void SongEngine::Impl::runFreeze() {
             tr.freezeKey = bFreezeKey_;
             tr.freezeKit = kit;
         }
-        for (const auto& f : old)
-            if (!named(f)) std::remove(song_.clipPath(f).c_str());
-        std::vector<std::string> stray;
-        fsx::listDir(dir, [&](const std::string& name, bool isDir) {
-            if (!isDir && !named(std::string(kFreezeDir) + "/" + name)) stray.push_back(dir + "/" + name);
-        });
-        for (const auto& f : stray) std::remove(f.c_str());
+        sweepFreezeFiles(old);
         logf(false, "%s track %u: %u renders of %u, %u blocks", bToAudio_ ? "bounced" : "froze",
              (unsigned)(bTrack_ + 1), (unsigned)rendered, (unsigned)used.size(),
              (unsigned)(bToAudio_ ? tr.clips.size() : tr.freeze.size()));
@@ -473,6 +623,35 @@ void SongEngine::Impl::runFreeze() {
     }
     doSave();
     setStatus(BounceState::Done, "");
+}
+
+/* What a track played before and plays no longer: one of 2.9's whole-track
+ * files, or a render no track names now -- in a freeze, or as a bounced
+ * track's audio -- nor an undo or redo step would put back (a deleted
+ * track's freeze comes back with it). */
+void SongEngine::Impl::sweepFreezeFiles(const std::vector<std::string>& old) {
+    auto named = [&](const std::string& f) {
+        for (const auto& other : song_.tracks) {
+            for (const auto& c : other.freeze)
+                if (c.file == f) return true;
+            for (const auto& c : other.clips)
+                if (c.file == f) return true;
+        }
+        for (const auto* stack : {&undo_, &redo_})
+            for (const Snapshot& st : *stack)
+                for (const TrackSide& sd : st.side)
+                    for (const auto& c : sd.freeze)
+                        if (c.file == f) return true;
+        return false;
+    };
+    for (const auto& f : old)
+        if (!named(f)) std::remove(song_.clipPath(f).c_str());
+    const std::string dir = song_.clipPath(kFreezeDir);
+    std::vector<std::string> stray;
+    fsx::listDir(dir, [&](const std::string& name, bool isDir) {
+        if (!isDir && !named(std::string(kFreezeDir) + "/" + name)) stray.push_back(dir + "/" + name);
+    });
+    for (const auto& f : stray) std::remove(f.c_str());
 }
 
 std::vector<int> SongEngine::Impl::kitChangedFreezes(const AudioSong& s) {
@@ -664,6 +843,7 @@ void SongEngine::Impl::runBounce() {
     }
     bLeft_ = total;
     bSkip_ = bFreeze_ ? bWinSkip_ : 0;
+    bGain_ = 1.0f;
     bCapturing_ = false;
     bOverflow_.store(false);
     bDone_.store(false);
