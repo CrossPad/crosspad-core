@@ -296,6 +296,52 @@ TEST_CASE("clock source: a source that drives keeps driving when only the fallba
     REQUIRE(c.source() == Src::Internal);
 }
 
+TEST_CASE("clock source: a source that lets go takes its transport with it", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    REQUIRE(c.hostStart(1000, Port::Usb));
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 2000, 97);
+    REQUIRE(c.running());
+    REQUIRE(c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, last + 1));   // stopped: the platform sends FC
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE_FALSE(c.running());                        // nothing started the device's own transport
+    REQUIRE_FALSE(c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, last + 2));   // no change, no stop
+
+    c.internalStart(last + 3);
+    REQUIRE(c.running());
+    REQUIRE(c.setMode(Mode::Usb, MidiClock::kNever, last + 4));   // Waiting: the device's own clock stops
+    REQUIRE(c.source() == Src::Waiting);
+    REQUIRE_FALSE(c.running());
+}
+
+TEST_CASE("clock source: a fixed input gone silent with NEVER is not left running", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::Usb, MidiClock::kNever, 0);
+    REQUIRE(c.hostStart(1000, Port::Usb));
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 2000, 97);
+    REQUIRE(c.running());
+    REQUIRE_FALSE(c.poll(last + 2000000));             // the cable pulled
+    REQUIRE(c.source() == Src::Waiting);
+    REQUIRE_FALSE(c.running());
+    c.internalStart(last + 2000001);                   // still no clock of its own while Waiting
+    REQUIRE_FALSE(c.running());
+    c.internalStop(last + 2000002);                    // and a stop is harmless
+    REQUIRE_FALSE(c.running());
+}
+
+TEST_CASE("the one-argument host calls are the USB host's, as before the ports", "[midiclock][source]") {
+    void (MidiClock::*start)(int64_t) = &MidiClock::hostStart;   // a platform may hold these
+    void (MidiClock::*stop)(int64_t)  = &MidiClock::hostStop;
+    MidiClock c(100.0f, 0);
+    (c.*start)(1000);
+    REQUIRE(c.running());
+    REQUIRE(c.hostPort() == Port::Usb);
+    (c.*stop)(2000);
+    REQUIRE_FALSE(c.running());
+    c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, 3000);
+    c.hostStart(4000);                                  // INTERNAL ignores the USB host here too
+    REQUIRE_FALSE(c.running());
+}
+
 TEST_CASE("clock source: unknown setting values fall back to safe ones", "[midiclock][source]") {
     REQUIRE(MidiClock::fallbackUsAt(200) == MidiClock::kFallbackUs[0]);
     REQUIRE(MidiClock::fallbackUsAt(MidiClock::kFallbackCount - 1) == MidiClock::kNever);

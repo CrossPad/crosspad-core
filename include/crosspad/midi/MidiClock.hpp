@@ -15,6 +15,9 @@ namespace crosspad {
 /// (master), USB / MIDI IN / BLE follow that one input only. How long an
 /// external clock may stay silent before the device takes over is the
 /// fallback; kNever keeps the last tempo and waits for the source instead.
+/// AUTO with kNever runs the device's own clock until a USB host first drives
+/// it; after that it waits for the host like a fixed input (Waiting), until the
+/// host comes back or the setting changes.
 class MidiClock {
 public:
     /// Internal: the generator runs. Host: an external input drives (any port,
@@ -52,8 +55,10 @@ public:
     explicit MidiClock(float bpm = 120.0f, int64_t nowUs = 0);
 
     /// The Clock Source setting and the fallback (kFallbackUs, or kNever).
-    /// A source that no longer qualifies lets go at once.
-    void setMode(Mode mode, int64_t fallbackUs, int64_t nowUs);
+    /// A source that no longer qualifies lets go at once, and the transport
+    /// it ran stops: true when running() went from true to false here, so the
+    /// platform sends the Stop (FC) its followers never got.
+    bool setMode(Mode mode, int64_t fallbackUs, int64_t nowUs);
     Mode    mode() const       { return mode_; }
     int64_t fallbackUs() const { return fallbackUs_; }
     /// Whether a clock byte from @p port counts. The platform forwards a
@@ -62,10 +67,16 @@ public:
 
     /// An external clock byte. False when the mode ignores @p port: the
     /// caller then neither forwards it nor moves the click.
-    bool hostTick(int64_t nowUs, Port port = Port::Usb);
-    bool hostStart(int64_t nowUs, Port port = Port::Usb);
-    bool hostContinue(int64_t nowUs, Port port = Port::Usb);
-    bool hostStop(int64_t nowUs, Port port = Port::Usb);
+    bool hostTick(int64_t nowUs, Port port);
+    bool hostStart(int64_t nowUs, Port port);
+    bool hostContinue(int64_t nowUs, Port port);
+    bool hostStop(int64_t nowUs, Port port);
+    /// The USB host's byte, as before the ports: the signatures a platform
+    /// may hold as member pointers (void (MidiClock::*)(int64_t)).
+    void hostTick(int64_t nowUs)     { (void)hostTick(nowUs, Port::Usb); }
+    void hostStart(int64_t nowUs)    { (void)hostStart(nowUs, Port::Usb); }
+    void hostContinue(int64_t nowUs) { (void)hostContinue(nowUs, Port::Usb); }
+    void hostStop(int64_t nowUs)     { (void)hostStop(nowUs, Port::Usb); }
     /// The input that drives (or drove last) while source() is Host / Waiting.
     Port hostPort() const { return hostPort_; }
 
@@ -78,8 +89,9 @@ public:
     int64_t nextTickDue() const;
     void    internalTickSent(int64_t nowUs);
     void    tickForwarded() { ++ticksOut_; }
-    /// The device's own click started / stopped (internal source only):
-    /// tick 0 is due at `nowUs`, so the first F8 lands on the click's beat.
+    /// The device's own click started / stopped: tick 0 is due at `nowUs`,
+    /// so the first F8 lands on the click's beat. Start on the internal
+    /// source only; stop also while Waiting (nothing else can clear it there).
     void    internalStart(int64_t nowUs);
     void    internalStop(int64_t nowUs);
 

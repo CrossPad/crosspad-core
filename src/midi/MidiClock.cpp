@@ -70,17 +70,23 @@ bool MidiClock::accepts(Port port) const
     return modeAccepts(port);
 }
 
-void MidiClock::setMode(Mode mode, int64_t fallbackUs, int64_t nowUs)
+bool MidiClock::setMode(Mode mode, int64_t fallbackUs, int64_t nowUs)
 {
     mode_       = (uint8_t)mode < kModeCount ? mode : Mode::Auto;
     fallbackUs_ = fallbackUs < 0 ? kNever : fallbackUs;
     if (source_ == Source::Host) {
-        if (modeAccepts(hostPort_)) return;   // the input that drives still may
+        if (modeAccepts(hostPort_)) return false;   // the input that drives still may
         resetWindow();
     }
     const Source idle = idleSource();
-    if (source_ != idle && idle == Source::Internal) restartGenerator(nowUs);
+    if (source_ == idle) return false;
+    /* The host's transport is not the device's, and a Waiting device has none:
+     * either way what ran has stopped, and the new source starts stopped. */
+    const bool wasRunning = running_;
+    running_ = false;
+    if (idle == Source::Internal) restartGenerator(nowUs);
     setSource(idle);
+    return wasRunning;
 }
 
 void MidiClock::resetWindow()
@@ -170,6 +176,7 @@ bool MidiClock::poll(int64_t nowUs)
     if (nowUs - lastHostUs_ <= timeout) return false;
     resetWindow();
     if (never) {
+        running_ = false;   // its transport went with it; a stop here could not clear it
         setSource(Source::Waiting);
         return false;
     }
@@ -219,7 +226,7 @@ void MidiClock::internalStart(int64_t nowUs)
 void MidiClock::internalStop(int64_t nowUs)
 {
     (void)nowUs;
-    if (source_ != Source::Internal) return;
+    if (source_ == Source::Host) return;
     running_ = false;
 }
 
