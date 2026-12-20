@@ -29,13 +29,64 @@ void MidiClock::restartGenerator(int64_t nowUs)
     genN_  = 0;
 }
 
-void MidiClock::markSourceHost(int64_t nowUs)
+void MidiClock::setSource(Source s)
+{
+    if (source_ == s) return;
+    source_  = s;
+    pending_ = true;
+}
+
+void MidiClock::markSourceHost(int64_t nowUs, Port port)
 {
     lastHostUs_ = nowUs;
-    if (source_ != Source::Host) {
-        source_  = Source::Host;
-        pending_ = true;
+    hostPort_   = port;
+    setSource(Source::Host);
+}
+
+MidiClock::Source MidiClock::idleSource() const
+{
+    /* AUTO and INTERNAL are the device's own clock until something drives it.
+     * A fixed input with no fallback waits for that input from the start. */
+    const bool fixed = mode_ == Mode::Usb || mode_ == Mode::MidiIn || mode_ == Mode::Ble;
+    return (fixed && fallbackUs_ == kNever) ? Source::Waiting : Source::Internal;
+}
+
+bool MidiClock::modeAccepts(Port port) const
+{
+    switch (mode_) {
+    case Mode::Auto:     return port == Port::Usb;   // as before the setting: the USB host only
+    case Mode::Internal: return false;
+    case Mode::Usb:      return port == Port::Usb;
+    case Mode::MidiIn:   return port == Port::MidiIn;
+    case Mode::Ble:      return port == Port::Ble;
     }
+    return false;
+}
+
+bool MidiClock::accepts(Port port) const
+{
+    /* One input at a time: another one does not cut in while this one drives. */
+    if (source_ == Source::Host && port != hostPort_) return false;
+    return modeAccepts(port);
+}
+
+bool MidiClock::setMode(Mode mode, int64_t fallbackUs, int64_t nowUs)
+{
+    mode_       = (uint8_t)mode < kModeCount ? mode : Mode::Auto;
+    fallbackUs_ = fallbackUs < 0 ? kNever : fallbackUs;
+    if (source_ == Source::Host) {
+        if (modeAccepts(hostPort_)) return false;   // the input that drives still may
+        resetWindow();
+    }
+    const Source idle = idleSource();
+    if (source_ == idle) return false;
+    /* The host's transport is not the device's, and a Waiting device has none:
+     * either way what ran has stopped, and the new source starts stopped. */
+    const bool wasRunning = running_;
+    running_ = false;
+    if (idle == Source::Internal) restartGenerator(nowUs);
+    setSource(idle);
+    return wasRunning;
 }
 
 void MidiClock::resetWindow()
@@ -46,8 +97,9 @@ void MidiClock::resetWindow()
     sumIT_ = 0;
 }
 
-void MidiClock::hostTick(int64_t nowUs)
+bool MidiClock::hostTick(int64_t nowUs, Port port)
 {
+    if (!accepts(port)) return false;
     ++ticksIn_;
     if (count_ > 0) {
         const int64_t gap = nowUs - lastTickUs_;
@@ -69,9 +121,9 @@ void MidiClock::hostTick(int64_t nowUs)
     head_ = (head_ + 1) % kWindow;
     lastTickUs_ = nowUs;
     tickSinceStart_ = true;
-    markSourceHost(nowUs);
+    markSourceHost(nowUs, port);
 
-    if (count_ < kMinEstimate) return;
+    if (count_ < kMinEstimate) return true;
     const int64_t n    = count_;
     const int64_t si   = n * (n - 1) / 2;
     const int64_t sii  = (n - 1) * n * (2 * n - 1) / 6;
@@ -82,36 +134,53 @@ void MidiClock::hostTick(int64_t nowUs)
     }
     bpm_ = clampBpm(float(60e6 / (double(kPpqn) * interval)));
     if (std::fabs(bpm_ - publishedBpm_) > kPublishDeltaBpm) pending_ = true;
+    return true;
 }
 
-void MidiClock::hostStart(int64_t nowUs)
+bool MidiClock::hostStart(int64_t nowUs, Port port)
 {
+    if (!accepts(port)) return false;
     running_ = true;
     tickSinceStart_ = false;
     resetWindow();              // a new take: its tempo owes nothing to the last
-    markSourceHost(nowUs);
+    markSourceHost(nowUs, port);
+    return true;
 }
 
-void MidiClock::hostContinue(int64_t nowUs)
+bool MidiClock::hostContinue(int64_t nowUs, Port port)
 {
+    if (!accepts(port)) return false;
     running_ = true;
     tickSinceStart_ = false;
-    markSourceHost(nowUs);
+    markSourceHost(nowUs, port);
+    return true;
 }
 
-void MidiClock::hostStop(int64_t nowUs)
+bool MidiClock::hostStop(int64_t nowUs, Port port)
 {
+    if (!accepts(port)) return false;
     running_ = false;
-    markSourceHost(nowUs);
+    markSourceHost(nowUs, port);
+    return true;
 }
 
 bool MidiClock::poll(int64_t nowUs)
 {
-    const int64_t timeout = (running_ && !tickSinceStart_) ? kCountInTimeoutUs : kHostTimeoutUs;
-    if (source_ != Source::Host || nowUs - lastHostUs_ <= timeout) return false;
-    source_  = Source::Internal;
+    if (source_ != Source::Host) return false;
+    /* With no fallback the source still stops counting as present after the
+     * usual second: the device then waits (no clock of its own, the tempo
+     * editable again) instead of taking over. */
+    const bool never = fallbackUs_ == kNever;
+    int64_t timeout = never ? kHostTimeoutUs : fallbackUs_;
+    if (running_ && !tickSinceStart_ && timeout < kCountInTimeoutUs) timeout = kCountInTimeoutUs;
+    if (nowUs - lastHostUs_ <= timeout) return false;
     resetWindow();
-    pending_ = true;
+    if (never) {
+        running_ = false;   // its transport went with it; a stop here could not clear it
+        setSource(Source::Waiting);
+        return false;
+    }
+    setSource(Source::Internal);
     restartGenerator(nowUs);
     return true;
 }
@@ -149,7 +218,7 @@ void MidiClock::internalTickSent(int64_t nowUs)
 
 void MidiClock::internalStart(int64_t nowUs)
 {
-    if (source_ == Source::Host) return;
+    if (source_ != Source::Internal) return;
     running_ = true;
     restartGenerator(nowUs);
 }

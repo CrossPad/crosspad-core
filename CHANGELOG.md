@@ -6,6 +6,36 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.59.0 — 2026-12-20
+
+### Added
+
+- `MidiClock` clock source: `Mode` (Auto, Internal, Usb, MidiIn, Ble), `Port`,
+  `setMode(mode, fallbackUs, now)`, `accepts(Port)`, `hostPort()` and the
+  `Waiting` source. A fixed mode follows only its port; Internal follows nothing.
+  The fallback (`kFallbackUs`, 1 s to 30 s or `kNever`) replaces the fixed 1 s
+  hand-back; with Never a fixed mode waits instead of generating. Auto behaves
+  as before (USB only, 1 s).
+- `hostTick/Start/Continue/Stop` take the port (default Usb) and return whether
+  the byte was taken.
+- Settings: `midiClockSource`, `midiClockFallback` (NVS `cfg_midi_clk`, settings
+  export).
+- `hostTick/Start/Continue/Stop(nowUs)` keep their `void` one-argument form
+  (the USB host), so a platform holding them as member pointers builds as
+  before; the two-argument form takes the port and returns whether the byte
+  was taken.
+
+### Fixed (review of the clock source, before release)
+
+- A source that lets go (`setMode`) or a fixed input that falls silent with
+  fallback Never (`poll`) leaves `running()` false: the host's transport is not
+  the device's, and while Waiting nothing else could clear it. `setMode`
+  returns true when it stopped a running transport, so the platform sends FC.
+- `internalStop()` works while Waiting too; only `internalStart()` needs the
+  internal source.
+- The clock source and fallback are kept across a firmware switch
+  (`SharedSettingsSnapshot`), as the global settings they are.
+
 ## 2.58.0 — 2026-12-19
 
 ### Added

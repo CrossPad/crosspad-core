@@ -12,15 +12,20 @@ TEST_CASE("per-firmware import keeps shared settings", "[settings][scope]") {
     const char* path = "scope_test_settings.json";
 
     s.LCDbrightness = 20; s.usbSerialGuard = false; s.themeColorIndex = 3; s.Kit = 5;
+    s.midiClockSource = 0; s.midiClockFallback = 0;
     REQUIRE(settingsExportAll(s, path).ok);
 
     s.LCDbrightness = 90; s.usbSerialGuard = true; s.themeColorIndex = 1; s.Kit = 9;
+    s.midiClockSource = 3; s.midiClockFallback = 5;   // MIDI In, Never
     REQUIRE(settingsImportPerFirmware(s, path).ok);
 
     CHECK(s.themeColorIndex == 3);      // per firmware: comes from the file
     CHECK(s.Kit == 5);
     CHECK(s.LCDbrightness == 90);       // shared: the device's value survives
     CHECK(s.usbSerialGuard == true);
+    CHECK(s.midiClockSource == 3);
+    CHECK(s.midiClockFallback == 5);
+    s.midiClockSource = 0; s.midiClockFallback = 0;
     std::remove(path);
 }
 
