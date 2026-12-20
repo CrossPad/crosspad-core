@@ -98,6 +98,16 @@ are described in their `chore: X.Y.Z` commits.
 - `SongTransport::setPlayHook()`: a screen that starts the song its own way;
   the transport's position counts the sequence's or the song's bars in live
   and song mode.
+## 2.56.1 — 2026-12-18
+
+### Fixed
+
+- Settings import (`settingsImportAll`, so **Settings → Backup → Import** and the
+  per-firmware import that runs at the first boot after a switch back to a firmware)
+  clamped `RGBbrightness` to 0..100. The field is the 0..255 factor the pad LEDs dim by,
+  and the sliders set it up to 255, so any pad brightness above 100 came back as 100 and
+  was saved. The import now takes 0..`kPadBrightnessMax` (255, new in
+  `CrosspadSettings.hpp`); a value outside it is clamped rather than wrapped into a byte.
 
 ## 2.56.0 — 2026-12-16
 

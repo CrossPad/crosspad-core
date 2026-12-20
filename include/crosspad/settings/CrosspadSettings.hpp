@@ -67,6 +67,12 @@ enum class EncoderAccel : uint8_t { Off, Edit, Everywhere };
 constexpr uint8_t kLcdBrightnessMinPct = 10;
 constexpr uint8_t kLcdBrightnessMaxPct = 100;
 
+/// Top of `CrosspadSettings::RGBbrightness`. The pad LED setting is not a percent: it is
+/// the factor `PadLedController::applyBrightness()` hands to `RgbColor::Dim()`, which
+/// divides by 255. The default 100 is 39 % of full drive, and every slider that edits
+/// it runs 0..255.
+constexpr uint8_t kPadBrightnessMax = 255;
+
 class CrosspadSettings {
 public:
     static CrosspadSettings* getInstance() {
@@ -96,7 +102,7 @@ public:
     uint8_t LCDbrightness;
     uint8_t themeColorIndex;
     uint8_t perfStatsFlags;   // bitfield: bit0=FPS, bit1=CPU, bit2=MEM
-    uint8_t RGBbrightness;
+    uint8_t RGBbrightness;    // pad LED dim factor, 0..kPadBrightnessMax (not a percent)
     bool quickSettingsEnabled; // status-bar drawer (header dropdown + arrow) enabled
     LauncherStyle launcherStyle;
     TouchSensitivity touchSensitivity;
