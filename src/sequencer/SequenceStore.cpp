@@ -39,6 +39,9 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
         if (seq.sceneSwing(s)) {
             o["swing"] = seq.sceneSwing(s);
             o["swing_per_beat"] = seq.sceneSwingPerBeat(s);
+            /* The pads it moves, only when not all of them: firmware from
+             * before swings every pad, which is what most scenes say. */
+            if (seq.sceneSwingPads(s) != 0xFFFF) o["swing_pads"] = seq.sceneSwingPads(s);
         }
         JsonArray evs = o["events"].to<JsonArray>();
         for (uint16_t i = 0; i < seq.eventCount(s); ++i) {
@@ -155,6 +158,7 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
         const uint8_t bars = o["bars"] | 4;
         seq.setSceneBars(s, bars);
         seq.setSceneSwing(s, o["swing"] | 0, o["swing_per_beat"] | 2);
+        seq.setSceneSwingPads(s, o["swing_pads"] | 0xFFFF);
 
         for (JsonArrayConst e : o["events"].as<JsonArrayConst>()) {
             if (e.size() < 3) continue;

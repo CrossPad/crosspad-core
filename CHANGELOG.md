@@ -6,6 +6,98 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.58.0 — 2026-12-19
+
+### Added
+
+- Note editing on `ISequencerEngine` / `SequencerController`, in ticks
+  (`SequencerLimits::PPQ`, 96 to the quarter): `sceneNote()`, `addSceneNote()`,
+  `removeSceneNote()`, `setSceneNote()` (position, velocity, length). `PatternSequencer`
+  edits under its edit lock; an added note plays the next time the head reaches it.
+- Per-pad mute and solo of the scene's playback: `setPadMuted()` / `padMuted()`,
+  `setSoloPad()` / `soloPad()` (`SequencerLimits::NO_SOLO` for none). Not saved; a kit
+  change clears them.
+- Quantize strength: `setQuantizeStrength()` 0..100 %, how far a recorded hit moves
+  towards its grid line (100, the default, puts it on the line).
+- Swing on chosen pads only: `setSwingPads()` (a bit a pad) of the scene on show,
+  `PatternSequencer::setSceneSwingPads()` for any scene; saved as `swing_pads` when not
+  every pad. Swing on thirty-seconds: `setSwingPerBeat(8)`.
+- Metronome sounds: `ClickSound` (Click, Wood, Hat), `MetronomeNode::setSound()`,
+  `setClickSound()` on the engine and controller, `transportClickSound()` /
+  `transportSetClickSound()`, kept in `cfg_click/sound` and restored by
+  `transportRestoreClick()`.
+- A live freeze: `ISongEngine::freezeTrackLive()` records a seq track's next
+  pass of the loop region while the song plays on, as it is heard (the track's
+  fader taken out, its pan not), and installs it as the track's freeze at the
+  pass's end. The worker writes it a few chunks a poll beside the song's
+  streams; a stop, PLAY, a take or an open cancels it, and the freeze before it
+  stands. The platform taps the track's engine alone and keeps it on the
+  outputs: `ISongEnginePlatform::beginRouteListen()` (default
+  `beginPadsCapture()`).
+
+- `SongTransport::setLocked()` / `locked()`: while locked, PLAY, REC and DUB
+  do nothing and STOP still stops -- Arrange's ARM while the tracks it left
+  freeze.
+
+### Fixed
+
+- The seq view and its block stay one: a block changed from outside the view
+  (Arrange's REC or DUB landing in it, an undo) is loaded into the view's scene
+  on the next `syncSeqEdit()` instead of the scene's older copy being written
+  back over it -- a DUB made with the view open, or while it was left open
+  behind Arrange, was lost at the next sync or CLIP EDIT.
+- A sequence made longer or shorter (`AudioSong::seqSetBars()`, Arrange's
+  EDIT) takes its loop with it: a loop round the whole sequence stays round
+  it (1 bar to 4: a 4-bar loop), one on a sequence pushed later moves with
+  it, one inside it is cut to the new end. Arrange's OPEN took the old
+  1-bar loop for a region drawn inside and kept it. Played live or in song
+  mode, its passes not over yet take the new length at once
+  (`planRelength()`, the ring mixed again from where they changed); they
+  went round at the old length for the 4 s already planned. A loop moved
+  under a playing timeline is mixed again once it rests.
+- A hit made as REC was pressed, while the song still primed its ring (~0.1 s,
+  no count-in), was lost: the sequencer was not running yet. The hits of a take
+  onto the song now wait in the input ring until it starts (`Hit::before`), and
+  are its beat one; made before a count-in they are still not part of the take.
+- A REC round a loop: what was played on beat one of a lap was not heard on the
+  next lap, only the one after. A lap lands when the loop comes round, on the
+  song's worker a little after the wrap, and the head was already past beat one.
+  The map now goes to the sequencer as the lap lands, and what of that lap the
+  head passed meanwhile, at most 120 ms ago (`kPassedStrikeMs`), is struck late
+  (`PatternSequencer::strikePassed()`) instead of a lap later.
+- A take round a loop (a region, or the whole song) came out a bar longer than
+  the loop when a hit in the last moment of the loop's last bar was quantised
+  forward onto the loop's end: it was kept a bar past the region, and the REC
+  block was stretched to hold it instead of going round the loop. Such a hit is
+  now the next lap's beat one (`PatternSequencer::takeSongHit()`), as a scene's
+  hit rounded onto its loop end is; a note held from it is not ended at that wrap.
+- `planArrangement()` copied the song (2 kB) onto the caller's stack: a
+  commit while sequences played live or in song mode from a CDC verb
+  (`ASEQS BARS`, 4 kB main task) overflowed it. The copy is on the heap;
+  the frame went from 2064 to 288 bytes.
+- A song take's DUB lands in its blocks 150 ms after the hits (`kDubLandUs`), and
+  so does a REC after its first replaced pass, instead of at the loop's wrap or
+  at STOP: Arrange and the seq view showed a dub only a lap later.
+
+## 2.57.0 — 2026-12-19
+
+### Added
+
+- Sequences: sixteen named parts of a song on the pads (`AudioSong::seqs`,
+  `SongSeq`), each a range of bars of the one timeline with a colour, a
+  LAUNCH (now, beat, bar, end) and a THEN (loop, next, stop), and the song's
+  order (`AudioSong::order`, `SongEntry`, repeats 1-16). Create, length
+  (clips past a shortened end are hidden and come back), copy, clear, swap;
+  `insertBars`/`deleteBars` move them; song.json `seqs`, `order`,
+  `seq_bars`; an old song opens as one sequence "SONG".
+- `ISongEngine::seqLaunch()`, `seqCancel()`, `seqPlaySong()`, `seqState()`:
+  live mode (a launch lands on its line on the sample: the ring is mixed
+  again from it; THEN kept ahead of the ring) and song mode (the order with
+  its repeats, then stop), both a plan laid over the flattened timeline.
+  `positionBars()` maps back to the timeline.
+- `SongTransport::setPlayHook()`: a screen that starts the song its own way;
+  the transport's position counts the sequence's or the song's bars in live
+  and song mode.
 ## 2.56.1 — 2026-12-18
 
 ### Fixed

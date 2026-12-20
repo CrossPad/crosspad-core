@@ -53,6 +53,10 @@ enum class NoteRepeat : uint8_t {
     Count
 };
 
+/// What the metronome sounds like: a sine tick (the one it always had), a
+/// wood block, or a closed hat (a burst of noise).
+enum class ClickSound : uint8_t { Click, Wood, Hat, Count };
+
 /// Sequencer constants
 struct SequencerLimits {
     static constexpr uint8_t MAX_SEQ_LENGTH = 16;
@@ -63,6 +67,12 @@ struct SequencerLimits {
     static constexpr float   MIN_BPM        = 20.0f;
     static constexpr float   MAX_BPM        = 300.0f;
     static constexpr Quantization DEFAULT_QUANTIZATION = Quantization::Sixteenth;
+    /// Ticks to the quarter note wherever a position crosses the engine as
+    /// ticks (storage, the note editor). 96 divides a sixteenth (24), a
+    /// thirty-second (12) and a triplet (32) exactly.
+    static constexpr uint16_t PPQ = 96;
+    /// No pad soloed (ISequencerEngine::soloPad()).
+    static constexpr uint8_t NO_SOLO = 0xFF;
 };
 
 } // namespace crosspad

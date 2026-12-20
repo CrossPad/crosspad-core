@@ -230,6 +230,20 @@ void transportSetClickDivision(uint8_t div)
     if (IKeyValueStore* kv = clickStore()) kv->saveU8(kClickNs, "div", div);
 }
 
+ClickSound transportClickSound()
+{
+    SequencerController* seq = getPlatformServices().sequencer;
+    return seq ? seq->getClickSound() : ClickSound::Click;
+}
+
+void transportSetClickSound(ClickSound sound)
+{
+    SequencerController* seq = getPlatformServices().sequencer;
+    if (!seq || sound >= ClickSound::Count) return;
+    seq->setClickSound(sound);
+    if (IKeyValueStore* kv = clickStore()) kv->saveU8(kClickNs, "sound", (uint8_t)sound);
+}
+
 uint8_t transportCountInBars()
 {
     SequencerController* seq = getPlatformServices().sequencer;
@@ -255,6 +269,8 @@ void transportRestoreClick()
     if (pct <= 100) seq->setClickLevel((float)pct / 100.0f);
     const uint8_t div = kv->readU8(kClickNs, "div", 0);
     if (div == 1 || div == 2 || div == 4) seq->setClickDivision(div);
+    const uint8_t sound = kv->readU8(kClickNs, "sound", 0);
+    if (sound < (uint8_t)ClickSound::Count) seq->setClickSound((ClickSound)sound);
     const uint8_t bars = kv->readU8(kClickNs, "countin", 255);
     if (bars <= 2) {
         if (bars) seq->setCountInBars(bars);
