@@ -83,6 +83,11 @@ public:
     /// the clock or in real time. endPadsCapture() ends it. A platform
     /// without a tap per engine takes the pads as a bounce does.
     virtual void beginRouteCapture(uint8_t route) { (void)route; beginPadsCapture(); }
+    /// A live freeze's capture (ISongEngine::freezeTrackLive()): only the
+    /// engine on @p route on the tap, as beginRouteCapture(), but left on the
+    /// outputs -- the song plays on and the player hears the pass being
+    /// recorded. endPadsCapture() ends it.
+    virtual void beginRouteListen(uint8_t route) { (void)route; beginPadsCapture(); }
     /// A bounce's or a freeze's render off the clock, as fast as the platform can go: the
     /// outputs fall silent, the render runs the clock and the captured
     /// channels only, and holds back only for the card -- the capture's

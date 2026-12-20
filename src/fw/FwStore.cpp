@@ -87,7 +87,11 @@ void readDetail(JsonVariantConst v, FwKitDetail& out) {
         if (out.appCount >= kFwAppsMax) break;
         const char* id = a.as<const char*>();
         if (!fwSafeName(id, kFwAppIdMax) || hasApp(out, id)) continue;
-        std::memcpy(out.apps[out.appCount++], id, std::strlen(id) + 1);
+        std::memcpy(out.apps[out.appCount], id, std::strlen(id) + 1);
+        const char* ver = v["app_versions"][id] | "";
+        if (ver[0] == 'v') ++ver;
+        fwCopyLine(out.appVersions[out.appCount], sizeof out.appVersions[0], ver);
+        ++out.appCount;
     }
     FwTier tier = FwTier::Official;
     readTier(v["tier"] | "official", tier);
@@ -153,6 +157,22 @@ void fwCopyText(char* out, size_t cap, const char* text) { copyText(out, cap, te
 
 void fwCopyLine(char* out, size_t cap, const char* text) { copyText(out, cap, text, false); }
 
+const char* fwCategoryName(FwCategory c) {
+    switch (c) {
+        case FwCategory::Music: return "music";
+        case FwCategory::Tools: return "tools";
+        case FwCategory::Games: return "games";
+    }
+    return "music";
+}
+
+FwCategory fwCategoryFromName(const char* name) {
+    if (!name) return FwCategory::Music;
+    if (std::strcmp(name, "tools") == 0) return FwCategory::Tools;
+    if (std::strcmp(name, "games") == 0) return FwCategory::Games;
+    return FwCategory::Music;
+}
+
 const char* fwStoreLoadName(FwStoreLoad r) {
     switch (r) {
         case FwStoreLoad::Ok:         return "ok";
@@ -167,7 +187,7 @@ const char* fwStoreLoadName(FwStoreLoad r) {
 // built with proxy chains: ~1 kB less image text, which on the board is PSRAM.
 constexpr char kCacheFilterJson[] =
     "{\"v\":true,\"fetched\":true,\"rev\":true,\"catalog\":{\"v\":true,\"kits\":[{"
-    "\"kit\":true,\"display_name\":true,\"author\":true,\"versions\":[{"
+    "\"kit\":true,\"display_name\":true,\"author\":true,\"category\":true,\"versions\":[{"
     "\"version\":true,\"channel\":true,\"tier\":true,\"tag\":true,\"manifest\":true,\"sig\":true,"
     "\"bin\":{\"name\":true,\"size\":true},\"assets\":{\"name\":true,\"size\":true},"
     "\"icon\":{\"name\":true,\"size\":true}}]}]}}";
@@ -221,6 +241,7 @@ FwStoreLoad fwStoreFromDoc(const JsonDocument& doc, uint8_t boardRev, FwStore& o
         fwCopyLine(dst.displayName, sizeof dst.displayName, k["display_name"] | "");
         if (!dst.displayName[0]) fwCopyLine(dst.displayName, sizeof dst.displayName, kit);
         fwCopyLine(dst.author, sizeof dst.author, k["author"] | "");
+        dst.category = fwCategoryFromName(k["category"] | "");
         ++out.kitCount;
     }
     return FwStoreLoad::Ok;
@@ -376,6 +397,16 @@ void fwKitDetailMerge(FwKitDetail& into, const FwKitDetail& from) {
     if (into.appCount == 0) {
         into.appCount = from.appCount;
         std::memcpy(into.apps, from.apps, sizeof into.apps);
+        std::memcpy(into.appVersions, from.appVersions, sizeof into.appVersions);
+        return;
+    }
+    for (size_t i = 0; i < into.appCount; ++i) {
+        if (into.appVersions[i][0]) continue;
+        for (size_t j = 0; j < from.appCount; ++j) {
+            if (std::strcmp(into.apps[i], from.apps[j]) != 0) continue;
+            std::memcpy(into.appVersions[i], from.appVersions[j], sizeof into.appVersions[i]);
+            break;
+        }
     }
 }
 

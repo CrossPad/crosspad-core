@@ -2,6 +2,8 @@
 #include "KitJsonParser.hpp"
 
 #include <cstring>
+#include <limits>
+#include <type_traits>
 
 namespace crosspad {
 
@@ -11,6 +13,70 @@ uint8_t clampU8(long v, long lo, long hi) {
     if (v < lo) v = lo;
     if (v > hi) v = hi;
     return static_cast<uint8_t>(v);
+}
+
+/* A pad's "synth" block: a preset to start from, then any key given over it.
+ * Hand-written kits can say as little as {"preset": "snare"}. */
+void parseDrum(JsonObjectConst o, DrumSynthParams& d)
+{
+    DrumPreset preset = DrumPreset::Kick;
+    const bool named = drumPresetFromName(o["preset"] | "", preset);
+    d = DrumSynthParams::fromPreset(preset);
+    if (!named && !o["preset"].isNull()) d.preset = DrumPreset::Custom;
+
+    bool edited = false;
+    auto num = [&](const char* key, auto& field) {
+        JsonVariantConst v = o[key];
+        if (!v.is<long>()) return;
+        using T = std::remove_reference_t<decltype(field)>;
+        long x = v.as<long>();
+        const long lo = static_cast<long>(std::numeric_limits<T>::min());
+        const long hi = static_cast<long>(std::numeric_limits<T>::max());
+        if (x < lo) x = lo;
+        if (x > hi) x = hi;
+        const T was = field;
+        field = static_cast<T>(x);
+        edited |= field != was;
+    };
+    DrumWave w;
+    if (drumWaveFromName(o["wave"] | "", w)) { edited |= w != d.wave; d.wave = w; }
+    DrumFilter f;
+    if (drumFilterFromName(o["filter"] | "", f)) { edited |= f != d.filter; d.filter = f; }
+    num("tone_hz", d.toneHz);
+    num("tone_level", d.toneLevel);
+    num("tone_decay", d.toneDecay);
+    num("pitch", d.pitchSemis);
+    num("pitch_decay", d.pitchDecay);
+    num("noise_level", d.noiseLevel);
+    num("noise_decay", d.noiseDecay);
+    num("cutoff", d.cutoffHz);
+    num("resonance", d.resonance);
+    num("claps", d.claps);
+    num("clap_gap", d.clapGapMs);
+    num("drive", d.drive);
+    if (edited && named) d.preset = DrumPreset::Custom;
+    d.clamp();
+}
+
+void serializeDrum(const DrumSynthParams& d, JsonObject o)
+{
+    o["preset"]      = drumPresetName(d.preset);
+    o["wave"]        = drumWaveName(d.wave);
+    o["tone_hz"]     = d.toneHz;
+    o["tone_level"]  = d.toneLevel;
+    o["tone_decay"]  = d.toneDecay;
+    o["pitch"]       = d.pitchSemis;
+    o["pitch_decay"] = d.pitchDecay;
+    o["noise_level"] = d.noiseLevel;
+    o["noise_decay"] = d.noiseDecay;
+    o["filter"]      = drumFilterName(d.filter);
+    o["cutoff"]      = d.cutoffHz;
+    o["resonance"]   = d.resonance;
+    if (d.claps > 1) {
+        o["claps"]    = d.claps;
+        o["clap_gap"] = d.clapGapMs;
+    }
+    o["drive"]       = d.drive;
 }
 
 } // namespace
@@ -140,6 +206,11 @@ bool kit_parse_pads(KitInfo& kit, JsonDocument& doc)
         pad.lp            = padObj["lp"]            | 0;
         pad.reverse       = padObj["reverse"]       | false;
         pad.attack        = padObj["attack"]        | (uint16_t)0;
+        /* "source": "synth" plays the drum synthesizer; the "synth" block is
+         * its sound, kept even while the pad plays its samples. */
+        pad.synth = std::strcmp(padObj["source"] | "", "synth") == 0;
+        if (padObj["synth"].is<JsonObjectConst>()) parseDrum(padObj["synth"].as<JsonObjectConst>(), pad.drum);
+        else                                       pad.drum = DrumSynthParams();
 
         pad.RemoveAllSamples();
 
@@ -245,6 +316,10 @@ bool kit_serialize(const KitInfo& kit, JsonDocument& doc)
         if (pad.attack) padObj["attack"] = pad.attack;   // ms; absent is the engine's own
         padObj["playbackMode"]  = pad.playbackMode;
         padObj["cycle"]         = pad.cycle;
+        if (pad.synth) padObj["source"] = "synth";   // absent: its samples
+        /* Written while it plays, or once it was made something else than the
+         * default: a pad switched back to samples keeps its sound. */
+        if (pad.synth || pad.drum != DrumSynthParams()) serializeDrum(pad.drum, padObj["synth"].to<JsonObject>());
 
         JsonArray samplesArr = padObj["samples"].to<JsonArray>();
         for (uint8_t s = 0; s < pad.sampleCount && s < (uint8_t)pad.samples.size(); s++) {

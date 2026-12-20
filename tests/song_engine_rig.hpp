@@ -132,6 +132,8 @@ struct FakePlatform final : ISongEnginePlatform {
     void beginPadsCapture() override { ++captureBegun; }
     std::atomic<int> routeCaptured{-1};
     void beginRouteCapture(uint8_t route) override { ++captureBegun; routeCaptured = route; }
+    std::atomic<int> routeListened{-1};
+    void beginRouteListen(uint8_t route) override { ++captureBegun; routeListened = route; }
     void endPadsCapture() override { ++captureEnded; }
     std::atomic<bool> padsPlayed{false};
     bool padsPlayedRecently() override { return padsPlayed.load(); }

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 using namespace crosspad;
 using Catch::Matchers::WithinRel;
@@ -180,6 +181,173 @@ TEST_CASE("the device's own start is ignored while the host drives", "[midiclock
     const int64_t due = c.nextTickDue();
     c.internalStart(5000000);
     REQUIRE(c.nextTickDue() == due);
+}
+
+namespace {
+using Mode = MidiClock::Mode;
+using Port = MidiClock::Port;
+using Src  = MidiClock::Source;
+
+int64_t feedOn(MidiClock& c, Port port, double bpm, int64_t t0, int n) {
+    int64_t t = t0;
+    for (int i = 0; i < n; ++i) {
+        t = t0 + (int64_t)std::llround(i * periodUs(bpm));
+        c.hostTick(t, port);
+    }
+    return t;
+}
+} // namespace
+
+TEST_CASE("clock source: AUTO follows the USB host only, as before the setting", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    REQUIRE(c.mode() == Mode::Auto);
+    REQUIRE(c.fallbackUs() == MidiClock::kHostTimeoutUs);
+    REQUIRE_FALSE(c.hostTick(1000, Port::MidiIn));     // a synth on the TRS jack does not take over
+    REQUIRE_FALSE(c.hostTick(1000, Port::Ble));
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE(c.ticksIn() == 0);
+    feedOn(c, Port::Usb, 120.0, 1000, 97);
+    REQUIRE(c.source() == Src::Host);
+    REQUIRE(c.hostPort() == Port::Usb);
+}
+
+TEST_CASE("clock source: INTERNAL is master and ignores every input", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, 0);
+    for (Port p : {Port::Usb, Port::MidiIn, Port::Ble}) {
+        REQUIRE_FALSE(c.hostTick(1000, p));
+        REQUIRE_FALSE(c.hostStart(1000, p));
+        REQUIRE_FALSE(c.hostStop(1000, p));
+    }
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE_FALSE(c.running());
+    c.setBpm(90.0f, 2000);                               // the device's own tempo still applies
+    REQUIRE(c.bpm() == 90.0f);
+}
+
+TEST_CASE("clock source: switching to INTERNAL lets go of a driving host at once", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    const int64_t last = feedOn(c, Port::Usb, 128.0, 1000, 97);
+    REQUIRE(c.source() == Src::Host);
+    c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, last + 1);
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE_THAT(c.bpm(), WithinRel(128.0f, 0.001f)); // the last tempo kept
+    REQUIRE(c.nextTickDue() == last + 1);              // the generator starts now
+}
+
+TEST_CASE("clock source: MIDI IN and BLE follow their own input only", "[midiclock][source]") {
+    for (auto [mode, port] : {std::pair{Mode::MidiIn, Port::MidiIn}, std::pair{Mode::Ble, Port::Ble}}) {
+        MidiClock c(100.0f, 0);
+        c.setMode(mode, MidiClock::kHostTimeoutUs, 0);
+        REQUIRE_FALSE(c.hostTick(1000, Port::Usb));    // the DAW is not the clock now
+        feedOn(c, port, 140.0, 1000, 97);
+        REQUIRE(c.source() == Src::Host);
+        REQUIRE(c.hostPort() == port);
+        REQUIRE_THAT(c.bpm(), WithinRel(140.0f, 0.001f));
+        REQUIRE(c.hostStart(5000000, port));
+        REQUIRE(c.running());
+    }
+}
+
+TEST_CASE("clock source: the fallback time decides when the device takes over", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::MidiIn, MidiClock::fallbackUsAt(2), 0);   // 5 s
+    REQUIRE(c.source() == Src::Internal);                      // no clock yet: its own
+    const int64_t last = feedOn(c, Port::MidiIn, 120.0, 1000, 97);
+    REQUIRE_FALSE(c.poll(last + 4000000));
+    REQUIRE(c.source() == Src::Host);
+    REQUIRE(c.poll(last + 5000001));
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE_THAT(c.bpm(), WithinRel(120.0f, 0.001f));
+}
+
+TEST_CASE("clock source: fallback NEVER waits for the source instead of taking over", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::Usb, MidiClock::kNever, 0);
+    REQUIRE(c.source() == Src::Waiting);                       // nothing generated before the host speaks
+    c.internalStart(1000);
+    REQUIRE_FALSE(c.running());                                // the own click does not start the clock
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 1000, 97);
+    REQUIRE(c.source() == Src::Host);
+    REQUIRE_FALSE(c.poll(last + 60000000));                    // a minute: never hands over
+    REQUIRE(c.source() == Src::Waiting);                       // but stops counting as present
+    REQUIRE_THAT(c.bpm(), WithinRel(120.0f, 0.001f));
+    c.setBpm(90.0f, last + 60000001);                          // the tempo is editable again
+    REQUIRE(c.bpm() == 90.0f);
+    feedOn(c, Port::Usb, 120.0, last + 61000000, 97);          // and the host takes it back
+    REQUIRE(c.source() == Src::Host);
+}
+
+TEST_CASE("clock source: a fallback NEVER in AUTO keeps the device master until a host comes", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::Auto, MidiClock::kNever, 0);
+    REQUIRE(c.source() == Src::Internal);
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 1000, 97);
+    c.poll(last + 2000000);
+    REQUIRE(c.source() == Src::Waiting);
+}
+
+TEST_CASE("clock source: a source that drives keeps driving when only the fallback changes", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 1000, 97);
+    c.setMode(Mode::Usb, MidiClock::fallbackUsAt(3), last);
+    REQUIRE(c.source() == Src::Host);
+    c.setMode(Mode::Ble, MidiClock::fallbackUsAt(3), last);   // another input: USB lets go
+    REQUIRE(c.source() == Src::Internal);
+}
+
+TEST_CASE("clock source: a source that lets go takes its transport with it", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    REQUIRE(c.hostStart(1000, Port::Usb));
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 2000, 97);
+    REQUIRE(c.running());
+    REQUIRE(c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, last + 1));   // stopped: the platform sends FC
+    REQUIRE(c.source() == Src::Internal);
+    REQUIRE_FALSE(c.running());                        // nothing started the device's own transport
+    REQUIRE_FALSE(c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, last + 2));   // no change, no stop
+
+    c.internalStart(last + 3);
+    REQUIRE(c.running());
+    REQUIRE(c.setMode(Mode::Usb, MidiClock::kNever, last + 4));   // Waiting: the device's own clock stops
+    REQUIRE(c.source() == Src::Waiting);
+    REQUIRE_FALSE(c.running());
+}
+
+TEST_CASE("clock source: a fixed input gone silent with NEVER is not left running", "[midiclock][source]") {
+    MidiClock c(100.0f, 0);
+    c.setMode(Mode::Usb, MidiClock::kNever, 0);
+    REQUIRE(c.hostStart(1000, Port::Usb));
+    const int64_t last = feedOn(c, Port::Usb, 120.0, 2000, 97);
+    REQUIRE(c.running());
+    REQUIRE_FALSE(c.poll(last + 2000000));             // the cable pulled
+    REQUIRE(c.source() == Src::Waiting);
+    REQUIRE_FALSE(c.running());
+    c.internalStart(last + 2000001);                   // still no clock of its own while Waiting
+    REQUIRE_FALSE(c.running());
+    c.internalStop(last + 2000002);                    // and a stop is harmless
+    REQUIRE_FALSE(c.running());
+}
+
+TEST_CASE("the one-argument host calls are the USB host's, as before the ports", "[midiclock][source]") {
+    void (MidiClock::*start)(int64_t) = &MidiClock::hostStart;   // a platform may hold these
+    void (MidiClock::*stop)(int64_t)  = &MidiClock::hostStop;
+    MidiClock c(100.0f, 0);
+    (c.*start)(1000);
+    REQUIRE(c.running());
+    REQUIRE(c.hostPort() == Port::Usb);
+    (c.*stop)(2000);
+    REQUIRE_FALSE(c.running());
+    c.setMode(Mode::Internal, MidiClock::kHostTimeoutUs, 3000);
+    c.hostStart(4000);                                  // INTERNAL ignores the USB host here too
+    REQUIRE_FALSE(c.running());
+}
+
+TEST_CASE("clock source: unknown setting values fall back to safe ones", "[midiclock][source]") {
+    REQUIRE(MidiClock::fallbackUsAt(200) == MidiClock::kFallbackUs[0]);
+    REQUIRE(MidiClock::fallbackUsAt(MidiClock::kFallbackCount - 1) == MidiClock::kNever);
+    MidiClock c(100.0f, 0);
+    c.setMode((Mode)42, MidiClock::kHostTimeoutUs, 0);
+    REQUIRE(c.mode() == Mode::Auto);
 }
 
 TEST_CASE("the integer fit keeps its precision after days of uptime", "[midiclock]") {

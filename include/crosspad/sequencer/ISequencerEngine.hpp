@@ -53,9 +53,29 @@ public:
     virtual void    setSwing(uint8_t percent) { (void)percent; }
     virtual uint8_t swing() const { return 0; }
     /// Which subdivision is swung, as a count to the beat: 2 for eighths, 4 for
-    /// sixteenths. Anything else is ignored.
+    /// sixteenths, 8 for thirty-seconds. Anything else is ignored.
     virtual void    setSwingPerBeat(uint8_t perBeat) { (void)perBeat; }
     virtual uint8_t swingPerBeat() const { return 2; }
+    /// The pads the swing moves, a bit each (pad 0 = bit 0), of the scene on
+    /// show: 0xFFFF all of them, one bit "this pad only". The others play
+    /// straight.
+    virtual void     setSwingPads(uint16_t mask) { (void)mask; }
+    virtual uint16_t swingPads() const { return 0xFFFF; }
+
+    // --- Quantize strength ---
+    /// How far a recorded hit moves towards its grid line, 0..100 %: 100 on
+    /// the line, 50 half way, keeping half of how it was played.
+    virtual void    setQuantizeStrength(uint8_t percent) { (void)percent; }
+    virtual uint8_t quantizeStrength() const { return 100; }
+
+    // --- Mute / solo (optional) ---
+    /// A muted pad's notes stay in the scene and are not played; a soloed
+    /// pad is the only one played (SequencerLimits::NO_SOLO for none).
+    /// The scene's own playback only, never a pad struck by hand.
+    virtual void    setPadMuted(uint8_t pad, bool muted) { (void)pad; (void)muted; }
+    virtual bool    padMuted(uint8_t pad) const { (void)pad; return false; }
+    virtual void    setSoloPad(uint8_t pad) { (void)pad; }
+    virtual uint8_t soloPad() const { return SequencerLimits::NO_SOLO; }
 
     // --- Sequence selection ---
     virtual void selectSeqRecord(uint8_t seq) = 0;
@@ -71,6 +91,8 @@ public:
 
     // --- Erase ---
     virtual void clearAll(uint8_t startNote, uint8_t endNote) = 0;
+    /// Empties one sequence. An index the engine does not have clears
+    /// nothing; it is never a way to say "all" (that is clearAll()).
     virtual void clearSeq(uint8_t seqIdx, uint8_t endNote) = 0;
 
     // --- Scenes (optional) ---
@@ -101,6 +123,24 @@ public:
     }
     /// How long event @p i is held, as 0..1 of the scene's loop; 0 for a hit.
     virtual float    sceneEventLength(uint8_t seq, uint16_t i) const { (void)seq; (void)i; return 0.0f; }
+    /// Event @p i for a note editor, in ticks (SequencerLimits::PPQ to the
+    /// quarter): where it starts, straight, and how long it is held (0 a hit).
+    virtual bool     sceneNote(uint8_t seq, uint16_t i, uint32_t& ticks, uint32_t& lenTicks,
+                               uint8_t& pad, uint8_t& vel) const {
+        (void)seq; (void)i; (void)ticks; (void)lenTicks; (void)pad; (void)vel; return false;
+    }
+    /// Put a note into a scene; its index, or -1 when it is past the scene's
+    /// end or the scene is full. It plays from the next time the head
+    /// reaches it.
+    virtual int      addSceneNote(uint8_t seq, uint32_t ticks, uint8_t pad, uint8_t vel, uint32_t lenTicks) {
+        (void)seq; (void)ticks; (void)pad; (void)vel; (void)lenTicks; return -1;
+    }
+    /// Take note @p i out; the ones after it move down an index.
+    virtual bool     removeSceneNote(uint8_t seq, uint16_t i) { (void)seq; (void)i; return false; }
+    /// Move note @p i, change how hard and how long; false past the end.
+    virtual bool     setSceneNote(uint8_t seq, uint16_t i, uint32_t ticks, uint8_t vel, uint32_t lenTicks) {
+        (void)seq; (void)i; (void)ticks; (void)vel; (void)lenTicks; return false;
+    }
     /// Twice the bars, the second half a copy of the first; false when it
     /// would not fit.
     virtual bool     doubleScene(uint8_t seq) { (void)seq; return false; }
@@ -110,6 +150,9 @@ public:
     /// playing into it.
     virtual void     setErasing(bool on) { (void)on; }
     virtual bool     erasing() const { return false; }
+    /// Note repeat (NoteRepeat). An engine without it keeps it Off.
+    virtual void       setNoteRepeat(NoteRepeat r) { (void)r; }
+    virtual NoteRepeat noteRepeat() const { return NoteRepeat::Off; }
     /// 0..1 through the loop that is sounding, for a playhead.
     virtual float    progress() const { return 0.0f; }
 
@@ -154,6 +197,9 @@ public:
     /// Clicks a beat: 1, 2 or 4 (MetronomeNode::setDivision).
     virtual void    setClickDivision(uint8_t div) { (void)div; }
     virtual uint8_t clickDivision() const { return 1; }
+    /// What the click sounds like.
+    virtual void       setClickSound(ClickSound s) { (void)s; }
+    virtual ClickSound clickSound() const { return ClickSound::Click; }
 };
 
 } // namespace crosspad

@@ -2,7 +2,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include "crosspad/sequencer/MetronomeNode.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -210,4 +212,52 @@ TEST_CASE("metronome: an unknown division is quarters, and the level is read bac
     REQUIRE(m.level() == 0.7f);
     m.setLevel(2.0f);
     REQUIRE(m.level() == 1.0f);
+}
+
+TEST_CASE("metronome: a loop made shorter under the playhead keeps the beat", "[metronome]") {
+    MetronomeNode m;
+    prepared(m);
+    m.setBarCount(4);
+    m.startAt(24000 * 10 + 12000);               // bar 3 of 4, half a beat past beat 10
+    render(m);
+    const uint32_t at = m.positionSamples();
+    REQUIRE(at == 24000 * 10 + 12000 + kBlock);
+
+    /* Two bars are left and the position is past their end. Whoever reads it
+     * before the next block gets the place it will play from: the same beat
+     * of the shorter loop, never a position outside the loop. */
+    m.setBarCount(2);
+    const uint32_t folded = at - m.loopSamples();
+    REQUIRE(m.positionSamples() == folded);
+    REQUIRE(m.currentBar() == 0);
+    REQUIRE(m.currentBeat() == 2);
+    render(m);
+    REQUIRE(m.positionSamples() == folded + kBlock);
+
+    /* A position posted for the longer loop and not taken yet, too. */
+    m.setBarCount(4);
+    m.startAt(24000 * 13);
+    m.setBarCount(1);
+    REQUIRE(m.positionSamples() == 24000);
+    render(m);
+    REQUIRE(m.positionSamples() == 24000 + kBlock);
+}
+
+TEST_CASE("metronome: each click sound is heard, and an unknown one is the click", "[metronome]") {
+    for (const ClickSound s : {ClickSound::Click, ClickSound::Wood, ClickSound::Hat}) {
+        MetronomeNode m;
+        prepared(m);
+        m.setSound(s);
+        REQUIRE(m.sound() == s);
+        m.startAt(0);
+        std::vector<float> out(kBlock * 2, 0.0f);
+        m.mix(out.data(), kBlock);
+        float peak = 0.0f;
+        for (float v : out) peak = std::max(peak, std::fabs(v));
+        CHECK(peak > 0.01f);
+        CHECK(peak < 1.0f);
+    }
+    MetronomeNode m;
+    m.setSound(ClickSound::Count);
+    CHECK(m.sound() == ClickSound::Click);
 }

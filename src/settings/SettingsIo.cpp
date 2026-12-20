@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/settings/SettingsIo.hpp"
+#include "crosspad/midi/MidiClock.hpp"
 
 #include <ArduinoJson.h>
 #include <cstdio>
@@ -135,12 +136,15 @@ SettingsIoResult settingsExportAll(const CrosspadSettings& s, const char* path) 
     out["quickSettingsEnabled"] = s.quickSettingsEnabled;
     out["launcherStyle"] = (uint8_t)s.launcherStyle;
     out["touchSensitivity"] = (uint8_t)s.touchSensitivity;
+    out["encoderAccel"] = (uint8_t)s.encoderAccel;
     out["AudioEngineEnabled"] = s.AudioEngineEnabled;
     out["usbAudioEnabled"] = s.usbAudioEnabled;
     out["usbSerialGuard"] = s.usbSerialGuard;
     out["usbAudioPreset"] = s.usbAudioPreset;
     out["usbAudioGainDb"] = s.usbAudioGainDb;
     out["recorderAutoTrim"] = s.recorderAutoTrim;
+    out["midiClockSource"] = s.midiClockSource;
+    out["midiClockFallback"] = s.midiClockFallback;
     out["Kit"] = s.Kit;
 
     return writeDoc(doc, path);
@@ -178,15 +182,24 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
     if (in["vibration"].is<JsonObject>()) tmp->vibration.fromJson(in["vibration"]);
     if (in["stm"].is<JsonObject>())       tmp->stm.fromJson(in["stm"]);
 
-    tmp->LCDbrightness = (uint8_t)jsonInt(in["LCDbrightness"], tmp->LCDbrightness, 0, 100);
+    // The panel floor, not 0: a backup written by an older core (or by hand) used to be
+    // able to put a value into RAM that the loader itself refuses to load -- the two
+    // clamps disagreed (loader 5..100, import 0..100) -- and that value reaches the
+    // backlight straight through the import, which applies brightness live.
+    tmp->LCDbrightness = (uint8_t)jsonInt(in["LCDbrightness"], tmp->LCDbrightness,
+                                          (int)kLcdBrightnessMinPct, (int)kLcdBrightnessMaxPct);
     tmp->themeColorIndex = (uint8_t)jsonInt(in["themeColorIndex"], tmp->themeColorIndex, 0, 255);
     tmp->perfStatsFlags = (uint8_t)jsonInt(in["perfStatsFlags"], tmp->perfStatsFlags, 0, 7);
-    tmp->RGBbrightness = (uint8_t)jsonInt(in["RGBbrightness"], tmp->RGBbrightness, 0, 100);
+    // 0..255, the range the LEDs dim over and the sliders set -- not the panel's percent.
+    tmp->RGBbrightness = (uint8_t)jsonInt(in["RGBbrightness"], tmp->RGBbrightness,
+                                          0, (int)kPadBrightnessMax);
     tmp->quickSettingsEnabled = in["quickSettingsEnabled"] | tmp->quickSettingsEnabled;
     tmp->launcherStyle = (LauncherStyle)jsonInt(in["launcherStyle"], (int)tmp->launcherStyle,
                                                 (int)LauncherStyle::Grid, (int)LauncherStyle::Pads);
     tmp->touchSensitivity = (TouchSensitivity)jsonInt(in["touchSensitivity"], (int)tmp->touchSensitivity,
                                                       (int)TouchSensitivity::Low, (int)TouchSensitivity::High);
+    tmp->encoderAccel = (EncoderAccel)jsonInt(in["encoderAccel"], (int)tmp->encoderAccel,
+                                              (int)EncoderAccel::Off, (int)EncoderAccel::Everywhere);
     tmp->AudioEngineEnabled = in["AudioEngineEnabled"] | tmp->AudioEngineEnabled;
     tmp->usbAudioEnabled = in["usbAudioEnabled"] | tmp->usbAudioEnabled;
     tmp->usbSerialGuard = in["usbSerialGuard"] | tmp->usbSerialGuard;
@@ -195,6 +208,10 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
     /* A file written before this key keeps whatever the unit has, which for an
      * unprovisioned one is the load()'s false -- no version bump needed. */
     tmp->recorderAutoTrim = in["recorderAutoTrim"] | tmp->recorderAutoTrim;
+    tmp->midiClockSource = (uint8_t)jsonInt(in["midiClockSource"], tmp->midiClockSource,
+                                            0, MidiClock::kModeCount - 1);
+    tmp->midiClockFallback = (uint8_t)jsonInt(in["midiClockFallback"], tmp->midiClockFallback,
+                                              0, MidiClock::kFallbackCount - 1);
     tmp->Kit = (uint8_t)jsonInt(in["Kit"], tmp->Kit, 0, 255);
 
     s = *tmp;

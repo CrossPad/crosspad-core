@@ -342,3 +342,89 @@ TEST_CASE("one-line fields never keep a newline", "[fw]") {
     CHECK(std::strcmp(d.displayName, "XY") == 0);
     CHECK(std::strcmp(d.notes, "a\nb") == 0);
 }
+
+TEST_CASE("store cache reads each kit's shelf, Music when it has none or an unknown one", "[fw]") {
+    const std::string json = envelope(skit("full", sver("1.3.0", "stable"), ",\"category\":\"music\"") + "," +
+                                      skit("doom", sver("1.0.0", "stable"), ",\"category\":\"games\"") + "," +
+                                      skit("sdr", sver("1.0.0", "stable"), ",\"category\":\"tools\"") + "," +
+                                      skit("lite", sver("1.0.0", "stable")) + "," +
+                                      skit("odd", sver("1.0.0", "stable"), ",\"category\":\"Games\"") + "," +
+                                      skit("num", sver("1.0.0", "stable"), ",\"category\":3"));
+    auto check = [](const FwStore& s) {
+        REQUIRE(s.kitCount == 6);
+        CHECK(fwStoreFind(s, "full")->category == FwCategory::Music);
+        CHECK(fwStoreFind(s, "doom")->category == FwCategory::Games);
+        CHECK(fwStoreFind(s, "sdr")->category == FwCategory::Tools);
+        CHECK(fwStoreFind(s, "lite")->category == FwCategory::Music);   // none: Music
+        CHECK(fwStoreFind(s, "odd")->category == FwCategory::Music);    // names are lower case
+        CHECK(fwStoreFind(s, "num")->category == FwCategory::Music);    // not a string
+    };
+    check(*load(json));
+    std::istringstream in(json);   // the stream parse goes through the cache filter
+    auto s = std::make_unique<FwStore>();
+    REQUIRE(parseFwStoreCacheFrom(in, 2, *s) == FwStoreLoad::Ok);
+    check(*s);
+}
+
+TEST_CASE("category names round-trip", "[fw]") {
+    for (FwCategory c : {FwCategory::Music, FwCategory::Tools, FwCategory::Games})
+        CHECK(fwCategoryFromName(fwCategoryName(c)) == c);
+    CHECK(std::strcmp(fwCategoryName(FwCategory::Games), "games") == 0);
+    CHECK(fwCategoryFromName(nullptr) == FwCategory::Music);
+    CHECK(fwCategoryFromName("") == FwCategory::Music);
+    CHECK(fwCategoryFromName("toolsx") == FwCategory::Music);
+}
+
+TEST_CASE("app versions from a kit detail: 'v' dropped, missing empty, too long cut", "[fw]") {
+    const std::string longVer(40, '1');
+    const std::string extra =
+        ",\"apps\":[\"sampler\",\"mixer\",\"pad-mixer\",\"arrange\"],\"app_versions\":{\"sampler\":\"v0.24.3\","
+        "\"mixer\":\"0.24.3-5-g3a9c689\",\"arrange\":\"" + longVer + "\",\"ghost\":\"9.9.9\"}";
+    const std::string kitObj = skit("full", sver("1.3.0", "stable", "official", extra) + "," +
+                                            sver("1.2.0", "stable", "official", ",\"apps\":[\"sampler\"]"));
+    FwKitDetail d{};
+    REQUIRE(parseFwKitDetail(kitObj.data(), kitObj.size(), "1.3.0", d));
+    REQUIRE(d.appCount == 4);
+    CHECK(std::strcmp(d.appVersions[0], "0.24.3") == 0);
+    CHECK(std::strcmp(d.appVersions[1], "0.24.3-5-g3a9c689") == 0);
+    CHECK(d.appVersions[2][0] == '\0');                                  // pad-mixer: not named
+    CHECK(std::strlen(d.appVersions[3]) == kFwAppVersionMax - 1);        // cut to the buffer
+    CHECK(std::string(d.appVersions[3]) == longVer.substr(0, kFwAppVersionMax - 1));
+    REQUIRE(parseFwKitDetail(kitObj.data(), kitObj.size(), "1.2.0", d));   // per version entry
+    REQUIRE(d.appCount == 1);
+    CHECK(d.appVersions[0][0] == '\0');
+}
+
+TEST_CASE("app versions from a manifest, an untagged app's bare sha kept", "[fw]") {
+    const char* manifest = R"({"name":"full-1.3.0","kit":"full","version":"1.3.0","board_rev":2,
+        "apps":["sampler","pong","mixer"],"app_versions":{"sampler":"v1.0.0","pong":"791aef0"},"files":{}})";
+    FwKitDetail m{};
+    REQUIRE(parseFwManifestDetail(manifest, std::strlen(manifest), m));
+    REQUIRE(m.appCount == 3);
+    CHECK(std::strcmp(m.appVersions[0], "1.0.0") == 0);
+    CHECK(std::strcmp(m.appVersions[1], "791aef0") == 0);
+    CHECK(m.appVersions[2][0] == '\0');
+}
+
+TEST_CASE("merge fills app versions by id, never over the manifest's", "[fw]") {
+    const char* manifest = R"({"kit":"full","version":"1.3.0","apps":["sampler","mixer","pong"],
+        "app_versions":{"sampler":"1.0.0"}})";
+    FwKitDetail m{};
+    REQUIRE(parseFwManifestDetail(manifest, std::strlen(manifest), m));
+    const std::string extra = ",\"apps\":[\"pong\",\"sampler\",\"arrange\"],"
+                              "\"app_versions\":{\"pong\":\"0.3.1\",\"sampler\":\"2.0.0\",\"arrange\":\"0.42.2\"}";
+    const std::string kitObj = skit("full", sver("1.3.0", "stable", "official", extra));
+    FwKitDetail d{};
+    REQUIRE(parseFwKitDetail(kitObj.data(), kitObj.size(), "1.3.0", d));
+    fwKitDetailMerge(m, d);
+    REQUIRE(m.appCount == 3);                                  // the manifest's list stands
+    CHECK(std::strcmp(m.appVersions[0], "1.0.0") == 0);        // the signed manifest wins
+    CHECK(m.appVersions[1][0] == '\0');                        // mixer: neither says
+    CHECK(std::strcmp(m.appVersions[2], "0.3.1") == 0);        // found by id, not by position
+
+    FwKitDetail empty{};                                       // a manifest without apps takes the catalog's
+    fwKitDetailMerge(empty, d);
+    REQUIRE(empty.appCount == 3);
+    CHECK(std::strcmp(empty.apps[2], "arrange") == 0);
+    CHECK(std::strcmp(empty.appVersions[2], "0.42.2") == 0);
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/sequencer/PatternSequencer.hpp"
 
+#include <chrono>
 #include <algorithm>
 
 namespace crosspad {
@@ -14,12 +15,23 @@ void PatternSequencer::noteIn(uint8_t pad, uint8_t velocity)
      * by the time poll() drains the ring the mode may have changed. */
     PadPerformance perf;
     if (perfSource_) perf = perfSource_(perfCtx_, pad, velocity);
+    /* Note repeat: which pads are held, how hard, where and when. */
+    if (pad < 16) {
+        repVel_[pad].store(velocity ? velocity : 1, std::memory_order_relaxed);
+        repPressPos_[pad].store(clock_ ? clock_->positionSamples() : 0, std::memory_order_relaxed);
+        repPressUs_[pad].store(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count(),
+                               std::memory_order_relaxed);
+        repPresses_[pad].fetch_add(1, std::memory_order_release);
+        repHeld_.fetch_or((uint16_t)(1u << pad), std::memory_order_release);
+    }
     /* A press with no force is not one: 0 is how the ring says release. */
     stamp(pad, velocity ? velocity : 1, perf.pack());
 }
 
 void PatternSequencer::noteOut(uint8_t pad)
 {
+    if (pad < 16) repHeld_.fetch_and((uint16_t)~(1u << pad), std::memory_order_release);
     stamp(pad, 0);
 }
 
@@ -35,7 +47,7 @@ void PatternSequencer::stamp(uint8_t pad, uint8_t velocity, uint8_t perf)
 
     const uint32_t early = clock_->countInSamplesLeft();
     ring_[head] = { early ? 0u : clock_->positionSamples(), early, pad, velocity, perf,
-                    clock_->elapsedSamples() };
+                    clock_->elapsedSamples(), !clock_->running() };
     ringHead_.store(next, std::memory_order_release);
 }
 
@@ -86,7 +98,14 @@ uint32_t PatternSequencer::quantise(uint32_t pos, uint32_t loop) const
      * beat it belongs to. Straight grids gain the same exactness, since a beat
      * is rarely divisible by four either (22050 / 4 is not). */
     const uint32_t k = (uint32_t)(((uint64_t)pos * per * 2 + spb) / ((uint64_t)spb * 2));
-    const uint32_t snapped = (uint32_t)(((uint64_t)k * spb) / per);
+    uint32_t snapped = (uint32_t)(((uint64_t)k * spb) / per);
+    /* Less than full strength keeps that share of how far off it was played:
+     * the hit moves towards its line, not onto it. */
+    const uint8_t strength = quantizeStrength();
+    if (strength < 100) {
+        const int64_t off = (int64_t)snapped - (int64_t)pos;
+        snapped = (uint32_t)((int64_t)pos + off * strength / 100);
+    }
     /* A hit a few samples before the loop end rounds up to the loop end, which
      * is the same instant as the start -- put it where it is heard. */
     return (loop && snapped >= loop) ? 0 : snapped;
@@ -153,14 +172,24 @@ void PatternSequencer::drainInput(uint32_t loop)
     const bool erasing = erasing_.load(std::memory_order_relaxed);
     const uint32_t grace = downbeatGrace();
 
-    /* A press recorded is held open until its release comes through. */
+    /* A press recorded is held open until its release comes through --
+     * under note repeat it is one line long: the repeats are the rest. */
     auto open = [this](uint8_t pad, uint32_t pos, uint32_t start, uint32_t at) {
+        const uint8_t per = repeatPerBeat(noteRepeat());
+        if (per && clock_) {
+            setLastLength(activeSeq_, pad, pos, clock_->samplesPerBeat() / per);
+            return;
+        }
         if (pad < 16) open_[pad] = Open{start, pos, activeSeq_, true, at};
     };
     /* A take onto the song keeps the hits where the song is, not in a scene. */
     const bool toSong = songTaking_.load(std::memory_order_relaxed) &&
                         (state_ == SequencerState::Running || state_ == SequencerState::PreBeat);
-    while (tail != head) {
+    /* A take onto the song asked for, the song not started yet -- it primes
+     * its ring first, ~0.1 s, and a finger that came down with REC was lost:
+     * the hits wait for it here. */
+    const bool waiting = songTaking_.load(std::memory_order_relaxed) && !toSong;
+    while (tail != head && !waiting) {
         const Hit& h = ring_[tail];
         /* A release ends the note its press opened, whatever the transport
          * is doing by now: a punch-out between the two still keeps the note. */
@@ -168,7 +197,9 @@ void PatternSequencer::drainInput(uint32_t loop)
             closeNote(h, loop);
             if (songTaking_.load(std::memory_order_relaxed)) takeSongRelease(h, loop);
         } else if (toSong) {
-            if (!h.early || h.early <= grace) takeSongHit(h, loop);
+            /* Made while the song got ready: beat one, when the take starts
+             * on it; before a count-in it was not aimed at anything. */
+            if (h.before ? state_ == SequencerState::Running : (!h.early || h.early <= grace)) takeSongHit(h, loop);
         /* Erase held: the hit names a pad to take out, it is not a note. */
         } else if (erasing) {
             erasePad(activeSeq_, h.pad);
@@ -186,7 +217,7 @@ void PatternSequencer::drainInput(uint32_t loop)
              * including the swing, so the heard position comes back to the
              * straight grid before it is snapped to it. The length is what the
              * finger held, from where it went down, quantised or not. */
-            const uint32_t at = quantise(unswung(h.pos, activeSeq_), loop);
+            const uint32_t at = quantise(unswung(h.pos, activeSeq_, h.pad), loop);
             addEvent(activeSeq_, at, h.pad, h.vel, h.perf);
             open(h.pad, at, h.pos, h.elapsed);
         }
@@ -201,10 +232,17 @@ void PatternSequencer::setSceneSwing(uint8_t seq, uint8_t percent, uint8_t perBe
 {
     if (seq >= kNumSequences) return;
     if (percent > kMaxSwing) percent = kMaxSwing;
-    const bool sixteenths = perBeat == 4 || (perBeat != 2 && swingSixteenths_[seq].load(std::memory_order_relaxed));
-    if (percent == sceneSwing(seq) && sixteenths == swingSixteenths_[seq].load(std::memory_order_relaxed)) return;
+    const uint8_t per = (perBeat == 2 || perBeat == 4 || perBeat == 8) ? perBeat : sceneSwingPerBeat(seq);
+    if (percent == sceneSwing(seq) && per == sceneSwingPerBeat(seq)) return;
     swing_[seq].store(percent, std::memory_order_relaxed);
-    swingSixteenths_[seq].store(sixteenths, std::memory_order_relaxed);
+    swingPerBeat_[seq].store(per, std::memory_order_relaxed);
+    markDirty();
+}
+
+void PatternSequencer::setSceneSwingPads(uint8_t seq, uint16_t mask)
+{
+    if (seq >= kNumSequences || mask == sceneSwingPads(seq)) return;
+    swingPads_[seq].store(mask, std::memory_order_relaxed);
     markDirty();
 }
 
@@ -223,10 +261,10 @@ uint32_t PatternSequencer::swingLate(uint32_t unit, uint8_t seq) const
     return (uint32_t)((uint64_t)unit * sceneSwing(seq) / 200u);
 }
 
-uint32_t PatternSequencer::swung(uint32_t pos, uint32_t loop, uint8_t seq) const
+uint32_t PatternSequencer::swung(uint32_t pos, uint32_t loop, uint8_t seq, uint8_t pad) const
 {
     const uint32_t unit = swingSamples(seq);
-    if (unit < 2) return pos;
+    if (unit < 2 || !swingsPad(seq, pad)) return pos;
     /* Only every second subdivision moves: the pairs keep their first half
      * where it was, which is what makes it a feel and not a shift. */
     if (!((pos / unit) & 1u)) return pos;
@@ -238,10 +276,10 @@ uint32_t PatternSequencer::swung(uint32_t pos, uint32_t loop, uint8_t seq) const
     return at;
 }
 
-uint32_t PatternSequencer::unswung(uint32_t pos, uint8_t seq) const
+uint32_t PatternSequencer::unswung(uint32_t pos, uint8_t seq, uint8_t pad) const
 {
     const uint32_t unit = swingSamples(seq);
-    if (unit < 2) return pos;
+    if (unit < 2 || !swingsPad(seq, pad)) return pos;
     const uint32_t late = swingLate(unit, seq);
     /* Inside an odd subdivision and past where its hits were pushed to: that is
      * a hit aimed at the swung off-beat, so it goes back to the straight one. */
@@ -254,10 +292,10 @@ void PatternSequencer::fireWindow(uint32_t from, uint32_t to, uint8_t route)
     if (!hasSink() || from >= to) return;
     for (uint16_t i = 0; i < counts_[activeSeq_]; ++i) {
         const Event& e = events_[activeSeq_][i];
-        if (e.fresh) continue;
+        if (e.fresh || !padAudible(e.pad)) continue;
         /* Where it sounds, not where it is stored: the pattern stays straight
          * and the swing is applied on the way out. */
-        const uint32_t at = swung(e.pos, activeSeq_);
+        const uint32_t at = swung(e.pos, activeSeq_, e.pad);
         if (at < from || at >= to) continue;
         strike(route, e.pad, e.vel, e.perf, e.len, to - at);
     }
@@ -295,7 +333,7 @@ void PatternSequencer::fireNotes(const std::vector<SongNote>& notes, uint32_t lo
     if (!hasSink() || from >= to) return;
     const uint8_t feel = swingScene < kNumSequences ? swingScene : activeSeq_;
     for (const SongNote& n : notes) {
-        const uint32_t at = swung(n.pos, loop, feel);
+        const uint32_t at = swung(n.pos, loop, feel, n.pad);
         if (at < from || at >= to) continue;
         strike(route, n.pad, n.vel, n.perf, n.len, to - at);
     }
@@ -322,7 +360,7 @@ void PatternSequencer::eraseWindow(uint32_t from, uint32_t to)
     uint16_t kept = 0;
     for (uint16_t i = 0; i < counts_[activeSeq_]; ++i) {
         const Event& e = events_[activeSeq_][i];
-        const uint32_t at = swung(e.pos, activeSeq_);
+        const uint32_t at = swung(e.pos, activeSeq_, e.pad);
         if (!e.fresh && at >= from && at < to) continue;
         events_[activeSeq_][kept++] = e;
     }
@@ -404,6 +442,7 @@ void PatternSequencer::pollLocked()
 
     if (state_ != SequencerState::Running || !clock_->running()) {
         lastPos_ = now;
+        fireRepeatsStopped();
         return;
     }
 
@@ -418,6 +457,16 @@ void PatternSequencer::pollLocked()
     /* Laid on a song cut into blocks, what sounds is the song's, counted by
      * the same clock: the scene's own pass below only keeps the books. */
     if (mapOn_) fireSong(elapsed, loop);
+    /* Note repeat on the same lines, recorded into what is taken. */
+    if (repeat_.load(std::memory_order_relaxed) && repHeld_.load(std::memory_order_acquire)) {
+        const bool taking = mode_ == SequencerMode::Record || mode_ == SequencerMode::Overdub;
+        if (now >= lastPos_) {
+            fireRepeats(lastPos_, now, loop, taking);
+        } else {
+            fireRepeats(lastPos_, loop, loop, taking);
+            fireRepeats(0, now, loop, taking);
+        }
+    }
     if (now >= lastPos_) {
         if (replacing) eraseWindow(lastPos_, now);
         if (!mapOn_) fireWindow(lastPos_, now, sceneRoute());
@@ -459,6 +508,17 @@ void PatternSequencer::setSongMap(const std::vector<SongSpan>& spans, uint32_t w
     mapWrapFrom_ = wrapFrom;
     mapWrapTo_ = wrapTo < wrapFrom ? wrapTo : 0;
     mapOn_ = true;
+    mapSetAt_ = mapPos_.load(std::memory_order_relaxed);
+}
+
+void PatternSequencer::strikePassed(uint8_t route, const std::vector<SongNote>& notes, uint32_t window)
+{
+    if (route >= kRoutes) return;
+    std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    for (const SongNote& n : notes) {
+        if (n.pos >= mapSetAt_ || mapSetAt_ - n.pos > window || passedCount_ >= kPassedMax) continue;
+        passed_[passedCount_++] = {n.len, route, n.pad, n.vel, n.perf};
+    }
 }
 
 void PatternSequencer::setSongMapThen(const std::vector<SongSpan>& now, std::vector<SongSpan> later,
@@ -484,11 +544,18 @@ void PatternSequencer::clearSongMap()
     mapLater_.clear();
     laterLeft_ = 0;
     mapOn_ = false;
+    passedCount_ = 0;
 }
 
 /* What is due, up to where a later map takes over, then the rest on it. */
 void PatternSequencer::fireSong(uint32_t samples, uint32_t loop)
 {
+    const uint8_t muted = mapMuted_.load(std::memory_order_relaxed);
+    for (uint8_t i = 0; i < passedCount_ && hasSink(); ++i) {
+        const Passed& n = passed_[i];
+        if (!(muted & (1u << n.route))) strike(n.route, n.pad, n.vel, n.perf, n.len, 0);
+    }
+    passedCount_ = 0;
     while (laterLeft_ && samples) {
         const uint32_t run = std::min(samples, laterLeft_);
         fireSongRun(run, loop);
@@ -542,7 +609,7 @@ void PatternSequencer::fireSongRun(uint32_t samples, uint32_t loop)
             /* A take going round a loop region: what is held ends at the
              * region's end, and the next lap is a pass of its own. */
             if (songTaking_.load(std::memory_order_relaxed)) {
-                closeSongHeld(mapWrapFrom_);
+                closeSongHeld(mapWrapFrom_, true);
                 takeLap_.fetch_add(1, std::memory_order_release);
             }
             pos = mapWrapTo_;
@@ -577,7 +644,7 @@ bool PatternSequencer::beginSongTake(size_t capacity, uint8_t scene)
 void PatternSequencer::takeSongNotes(std::vector<SongTakeNote>& out, bool closeHeld)
 {
     std::lock_guard<std::recursive_mutex> lock(editMutex_);
-    if (closeHeld) closeSongHeld(mapPos_.load(std::memory_order_relaxed));
+    if (closeHeld) closeSongHeld(mapPos_.load(std::memory_order_relaxed), false);
     out.insert(out.end(), take_.begin(), take_.end());
     take_.clear();
 }
@@ -619,14 +686,25 @@ void PatternSequencer::takeSongHit(const Hit& h, uint32_t loop)
     uint16_t lap = 0;
     /* A hair early for the take's beat one is that beat, as in a scene; it
      * is struck where the song starts. */
-    const uint32_t raw = h.early ? mapPos_.load(std::memory_order_relaxed) : songPosOf(h, loop, lap);
-    if (h.early) lap = takeLap_.load(std::memory_order_relaxed);
-    /* The song's grid, not the scene's loop: nothing wraps a take. */
-    const uint32_t at = quantise(h.early ? raw : unswung(raw, takeScene_), 0);
+    const bool early = h.early || h.before;
+    const uint32_t raw = early ? mapPos_.load(std::memory_order_relaxed) : songPosOf(h, loop, lap);
+    if (early) lap = takeLap_.load(std::memory_order_relaxed);
+    /* The song's grid, not the scene's loop. */
+    uint32_t at = quantise(early ? raw : unswung(raw, takeScene_, h.pad), 0);
+    uint32_t start = raw;
+    /* Rounded onto the end of the region the take goes round, it is the next
+     * lap's beat one, as a scene's hit rounded onto its loop end is the loop's
+     * start: left there it lay a bar past the loop, and the take came out a
+     * bar longer than the loop it was played in. */
+    if (mapWrapFrom_ > mapWrapTo_ && raw < mapWrapFrom_ && at >= mapWrapFrom_) {
+        at = mapWrapTo_ + (at - mapWrapFrom_);
+        start = mapWrapTo_;
+        ++lap;
+    }
     TakeOpen& o = takeOpen_[h.pad];
     /* Struck again before its release came through: the first is a hit. */
     if (o.on && take_.size() < takeCap_) take_.push_back({o.pos, 0, h.pad, o.vel, o.perf, o.lap});
-    o = TakeOpen{at, raw, h.vel, h.perf, lap, true};
+    o = TakeOpen{at, start, h.vel, h.perf, lap, true};
 }
 
 void PatternSequencer::takeSongRelease(const Hit& h, uint32_t loop)
@@ -635,19 +713,25 @@ void PatternSequencer::takeSongRelease(const Hit& h, uint32_t loop)
     TakeOpen& o = takeOpen_[h.pad];
     o.on = false;
     uint16_t lap = 0;
-    const uint32_t now = songPosOf(h, loop, lap);
+    /* Let go before the song started: a hit. */
+    const uint32_t now = h.before ? o.start : songPosOf(h, loop, lap);
     /* A release in another lap was ended at the wrap already. */
     const uint32_t len = (lap == o.lap && now > o.start) ? now - o.start : 0;
     if (take_.size() < takeCap_) take_.push_back({o.pos, len, h.pad, o.vel, o.perf, o.lap});
 }
 
-void PatternSequencer::closeSongHeld(uint32_t at)
+void PatternSequencer::closeSongHeld(uint32_t at, bool wrap)
 {
+    const uint16_t lap = takeLap_.load(std::memory_order_relaxed);
     for (uint8_t pad = 0; pad < 16; ++pad) {
         TakeOpen& o = takeOpen_[pad];
         if (!o.on) continue;
+        /* Struck onto the next lap's beat one (takeSongHit()): it starts at
+         * this wrap, it does not end there. */
+        const bool ahead = o.lap != lap;
+        if (ahead && wrap) continue;
         o.on = false;
-        const uint32_t len = at > o.start ? at - o.start : 0;
+        const uint32_t len = !ahead && at > o.start ? at - o.start : 0;
         if (take_.size() < takeCap_) take_.push_back({o.pos, len, pad, o.vel, o.perf, o.lap});
     }
 }
@@ -703,8 +787,22 @@ void PatternSequencer::applySceneBars(uint8_t seq, uint8_t bars)
     counts_[seq] = kept;
 
     if (seq == activeSeq_) {
+        /* A shorter loop with the playhead past its new end: the clock plays
+         * on from the same beat of what is left (MetronomeNode::
+         * positionSamples()), so the window the next poll fires has to start
+         * there as well. Left at the old place it is a window that never
+         * closes; put at zero it is every note from bar one to the playhead,
+         * struck in one poll. */
+        const uint32_t was = clock_->positionSamples();   // inside the old loop
         clock_->setBarCount(bars);
-        if (lastPos_ >= loop) lastPos_ = 0;
+        if (was >= loop) {
+            /* lastPos_ below the new end stays: the poll then sees the loop
+             * come round and still plays the stretch up to the end. */
+            if (lastPos_ >= loop) lastPos_ %= loop;
+            if (preBeatPos_ >= loop) preBeatPos_ %= loop;   // a count-in hands over there
+        } else if (lastPos_ >= loop) {
+            lastPos_ = 0;   // the old loop came round since the last poll
+        }
     }
 }
 
@@ -892,7 +990,8 @@ bool PatternSequencer::addScene()
     bars_[idx]   = kDefaultBars;
     sceneEnabled_[idx] = true;
     swing_[idx].store(0, std::memory_order_relaxed);
-    swingSixteenths_[idx].store(false, std::memory_order_relaxed);
+    swingPerBeat_[idx].store(2, std::memory_order_relaxed);
+    swingPads_[idx].store(0xFFFF, std::memory_order_relaxed);
     markDirty();
     select(idx);
     return true;
@@ -914,7 +1013,8 @@ bool PatternSequencer::removeScene(uint8_t seq)
         bars_[s]   = bars_[s + 1];
         sceneEnabled_[s] = sceneEnabled_[s + 1];
         swing_[s].store(swing_[s + 1].load(std::memory_order_relaxed), std::memory_order_relaxed);
-        swingSixteenths_[s].store(swingSixteenths_[s + 1].load(std::memory_order_relaxed), std::memory_order_relaxed);
+        swingPerBeat_[s].store(swingPerBeat_[s + 1].load(std::memory_order_relaxed), std::memory_order_relaxed);
+        swingPads_[s].store(swingPads_[s + 1].load(std::memory_order_relaxed), std::memory_order_relaxed);
         for (uint16_t i = 0; i < counts_[s]; ++i) events_[s][i] = events_[s + 1][i];
     }
     /* The song follows: blocks of the scene that went are dropped, and the
@@ -930,7 +1030,8 @@ bool PatternSequencer::removeScene(uint8_t seq)
     bars_[last]   = kDefaultBars;
     sceneEnabled_[last] = true;
     swing_[last].store(0, std::memory_order_relaxed);
-    swingSixteenths_[last].store(false, std::memory_order_relaxed);
+    swingPerBeat_[last].store(2, std::memory_order_relaxed);
+    swingPads_[last].store(0xFFFF, std::memory_order_relaxed);
     markDirty();
 
     uint8_t sel = activeSeq_;
@@ -1094,8 +1195,12 @@ void PatternSequencer::resetScenes()
         bars_[s]         = kDefaultBars;
         sceneEnabled_[s] = true;
         swing_[s].store(0, std::memory_order_relaxed);
-        swingSixteenths_[s].store(false, std::memory_order_relaxed);
+        swingPerBeat_[s].store(2, std::memory_order_relaxed);
+        swingPads_[s].store(0xFFFF, std::memory_order_relaxed);
     }
+    /* Another kit's pads: what was muted or soloed meant other sounds. */
+    muted_.store(0, std::memory_order_relaxed);
+    solo_.store(SequencerLimits::NO_SOLO, std::memory_order_relaxed);
     songLen_.store(0, std::memory_order_release);
     songMode_.store(false);
     songLoop_.store(true);
@@ -1239,6 +1344,180 @@ float PatternSequencer::sceneEventLength(uint8_t seq, uint16_t i) const
         }
     }
     return (float)len / (float)loop;
+}
+
+// ── Note editing ───────────────────────────────────────────────────────────
+
+uint32_t PatternSequencer::ticksToSamples(uint32_t ticks) const
+{
+    const uint32_t spb = clock_ ? clock_->samplesPerBeat() : 0;
+    return (uint32_t)(((uint64_t)ticks * spb) / kPpq);
+}
+
+uint32_t PatternSequencer::samplesToTicks(uint32_t samples) const
+{
+    const uint32_t spb = clock_ ? clock_->samplesPerBeat() : 0;
+    return spb ? (uint32_t)(((uint64_t)samples * kPpq + spb / 2) / spb) : 0;
+}
+
+uint32_t PatternSequencer::sceneLoopSamples(uint8_t seq) const
+{
+    if (!clock_ || seq >= kNumSequences) return 0;
+    return (uint32_t)clock_->samplesPerBeat() * clock_->beatsPerBar() * bars_[seq];
+}
+
+bool PatternSequencer::sceneNote(uint8_t seq, uint16_t i, uint32_t& ticks, uint32_t& lenTicks,
+                                 uint8_t& pad, uint8_t& vel) const
+{
+    std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    if (!eventAtTicks(seq, i, ticks, pad, vel)) return false;
+    lenTicks = eventLengthTicks(seq, i);
+    return true;
+}
+
+int PatternSequencer::addSceneNote(uint8_t seq, uint32_t ticks, uint8_t pad, uint8_t vel, uint32_t lenTicks)
+{
+    std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    if (seq >= kNumSequences || pad >= 16 || counts_[seq] >= kMaxEvents) return -1;
+    const uint32_t loop = sceneLoopSamples(seq);
+    const uint32_t pos = ticksToSamples(ticks);
+    if (!loop || pos >= loop) return -1;
+    uint32_t len = ticksToSamples(lenTicks);
+    if (len > loop) len = loop;
+    /* Not fresh: it is not a take's hit sounding from the pad as well, and the
+     * head plays it the next time it gets there, this pass or the next. */
+    events_[seq][counts_[seq]] = { pos, pad, (uint8_t)(vel ? vel : 1), 0, 0, len };
+    markDirty();
+    return counts_[seq]++;
+}
+
+bool PatternSequencer::removeSceneNote(uint8_t seq, uint16_t i)
+{
+    std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    if (seq >= kNumSequences || i >= counts_[seq]) return false;
+    for (uint16_t k = i; k + 1 < counts_[seq]; ++k) events_[seq][k] = events_[seq][k + 1];
+    --counts_[seq];
+    markDirty();
+    return true;
+}
+
+bool PatternSequencer::setSceneNote(uint8_t seq, uint16_t i, uint32_t ticks, uint8_t vel, uint32_t lenTicks)
+{
+    std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    if (seq >= kNumSequences || i >= counts_[seq]) return false;
+    const uint32_t loop = sceneLoopSamples(seq);
+    const uint32_t pos = ticksToSamples(ticks);
+    if (!loop || pos >= loop) return false;
+    uint32_t len = ticksToSamples(lenTicks);
+    if (len > loop) len = loop;
+    Event& e = events_[seq][i];
+    /* A note moved on is not one a take still holds open: its release would
+     * look for it where it was. */
+    if (e.pad < 16 && open_[e.pad].on && open_[e.pad].seq == seq && open_[e.pad].pos == e.pos && e.pos != pos)
+        open_[e.pad].on = false;
+    e.pos = pos;
+    e.vel = (uint8_t)(vel ? vel : 1);
+    e.len = len;
+    markDirty();
+    return true;
+}
+
+// ── Note repeat ────────────────────────────────────────────────────────────
+
+uint8_t PatternSequencer::repeatPerBeat(NoteRepeat r)
+{
+    switch (r) {
+        case NoteRepeat::Quarter:             return 1;
+        case NoteRepeat::Eighth:              return 2;
+        case NoteRepeat::EighthTriplet:       return 3;
+        case NoteRepeat::Sixteenth:           return 4;
+        case NoteRepeat::SixteenthTriplet:    return 6;
+        case NoteRepeat::ThirtySecond:        return 8;
+        case NoteRepeat::ThirtySecondTriplet: return 12;
+        default:                              return 0;
+    }
+}
+
+void PatternSequencer::setLastLength(uint8_t seq, uint8_t pad, uint32_t pos, uint32_t len)
+{
+    if (seq >= kNumSequences || !len) return;
+    for (uint16_t i = counts_[seq]; i-- > 0;) {
+        Event& e = events_[seq][i];
+        if (e.pad == pad && e.pos == pos && !e.len) {
+            e.len = len;
+            markDirty();
+            return;
+        }
+    }
+}
+
+/* Every line of the grid in [from, to) plays every held pad again -- half a
+ * line long -- except a pad's first line when it falls just after its press:
+ * the press was that hit, a second one there is a flam. A take records each
+ * repeat on its line. */
+void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bool taking)
+{
+    const uint8_t per = repeatPerBeat(noteRepeat());
+    const uint32_t spb = clock_ ? clock_->samplesPerBeat() : 0;
+    if (!per || spb < 2 || from >= to) return;
+    const uint32_t step = spb / per, gate = step / 2;
+    const uint16_t held = repHeld_.load(std::memory_order_acquire);
+    for (uint8_t pad = 0; pad < 16; ++pad) {
+        if (!(held & (1u << pad))) continue;
+        const uint32_t presses = repPresses_[pad].load(std::memory_order_acquire);
+        if (presses != repSeen_[pad]) {
+            repSeen_[pad] = presses;
+            repFirst_[pad] = true;
+        }
+    }
+    for (uint64_t k = ((uint64_t)from * per + spb - 1) / spb;; ++k) {
+        const uint32_t line = (uint32_t)(k * spb / per);
+        if (line >= to) break;
+        if (line < from) continue;
+        for (uint8_t pad = 0; pad < 16; ++pad) {
+            if (!(held & (1u << pad))) continue;
+            if (repFirst_[pad]) {
+                repFirst_[pad] = false;
+                const uint32_t at = repPressPos_[pad].load(std::memory_order_relaxed);
+                const uint32_t dist = line >= at ? line - at : line + loop - at;
+                if (dist < step * 2 / 5) continue;
+            }
+            const uint8_t vel = repVel_[pad].load(std::memory_order_relaxed);
+            strike(0, pad, vel, 0, gate, to - line);
+            if (taking && activeSeq_ < kNumSequences) {
+                const uint32_t at = quantise(line, loop);
+                addEvent(activeSeq_, at, pad, vel, 0);
+                setLastLength(activeSeq_, pad, at, gate);
+            }
+        }
+    }
+}
+
+/* Stopped, there is no clock to count lines on: each pad plays again every
+ * so many beats of the tempo from its press, released on the next poll. */
+void PatternSequencer::fireRepeatsStopped()
+{
+    const uint8_t per = repeatPerBeat(noteRepeat());
+    const uint16_t held = repHeld_.load(std::memory_order_acquire);
+    if (!per || !held || !clock_) return;
+    const float bpm = clock_->bpm();
+    if (bpm < 1.0f) return;
+    const int64_t interval = (int64_t)(60.0e6 / ((double)bpm * per));
+    const int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (uint8_t pad = 0; pad < 16; ++pad) {
+        if (!(held & (1u << pad))) continue;
+        const uint32_t presses = repPresses_[pad].load(std::memory_order_acquire);
+        if (presses != repSeen_[pad]) {
+            repSeen_[pad] = presses;
+            repFirst_[pad] = false;
+            repNextUs_[pad] = repPressUs_[pad].load(std::memory_order_relaxed) + interval;
+        }
+        if (now < repNextUs_[pad]) continue;
+        strike(0, pad, repVel_[pad].load(std::memory_order_relaxed), 0, 0, 0);
+        repNextUs_[pad] += interval;
+        if (now - repNextUs_[pad] > interval) repNextUs_[pad] = now + interval;   // a poll that came late
+    }
 }
 
 } // namespace crosspad

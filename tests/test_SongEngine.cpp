@@ -1684,6 +1684,85 @@ TEST_CASE("song engine: the seq view left while its REC still runs puts the take
     CHECK(hit);
 }
 
+TEST_CASE("song engine: a DUB landing in the block the seq view edits reaches the view", "[song][seqedit][songtake]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        auto& s = r.engine->song();
+        s.bpm = 120.0f;
+        REQUIRE(s.addSeqTrack(0, SeqSource::Kit, 1));
+        SeqNote n;
+        n.tick = 0; n.pad = 2; n.vel = 100;
+        s.putSeqTake(0, 0, makeSeqPattern(1, {n}), s.samplesPerBar(kRate));
+    }
+    r.engine->commit();
+    while (r.seq.sceneCount() < 2) r.seq.addScene();
+    REQUIRE(r.engine->openSeqEdit(0, 0, 1));
+    REQUIRE(r.seq.eventCount(1) == 1);
+
+    /* Arrange's DUB (or the view's own, which is the song's while it plays)
+     * lands its hit in the block, not in the scene. */
+    const uint32_t bar = r.engine->framesPerBar();
+    Take t(r);
+    REQUIRE(t.start(0, SyncTake::Overdub));
+    t.hit(6, bar / 2, bar / 16);
+    t.to(bar - bar / 8);
+    REQUIRE(t.stop());
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        REQUIRE(r.engine->song().tracks[0].clips[0].notes->notes.size() == 2);
+    }
+    /* The scene changed meanwhile as far as its edit count says: the old
+     * view wrote its one note back over the dub here. */
+    r.seq.markDirty();
+    r.engine->syncSeqEdit();
+    CHECK(r.seq.eventCount(1) == 2);                       // the view shows the dub
+    r.engine->closeSeqEdit();
+    std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+    const auto& c = r.engine->song().tracks[0].clips[0];
+    REQUIRE(c.notes->notes.size() == 2);                   // and the block keeps it
+    bool dub = false;
+    for (const auto& n : c.notes->notes) dub = dub || n.pad == 6;
+    CHECK(dub);
+}
+
+TEST_CASE("song engine: a DUB's hits land in the block while the take runs", "[song][seqedit][songtake]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        auto& s = r.engine->song();
+        s.bpm = 120.0f;
+        s.loop = false;                                    // no lap: before, a DUB landed at STOP
+        REQUIRE(s.addSeqTrack(0, SeqSource::Kit, 1));
+        SeqNote n;
+        n.tick = 0; n.pad = 2; n.vel = 100;
+        s.putSeqTake(0, 0, makeSeqPattern(4, {n}), s.samplesPerBar(kRate));
+    }
+    r.engine->commit();
+    while (r.seq.sceneCount() < 2) r.seq.addScene();
+    REQUIRE(r.engine->openSeqEdit(0, 0, 1));
+    const uint32_t bar = r.engine->framesPerBar();
+    Take t(r);
+    REQUIRE(t.start(0, SyncTake::Overdub));
+    t.hit(6, bar / 4, bar / 16);
+    auto notes = [&] {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        return r.engine->song().tracks[0].clips[0].notes->notes.size();
+    };
+    /* Rendered slower than it plays, so the hit has its time to land. */
+    REQUIRE(waitFor([&] { r.block(t.out, t.bus); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                          return notes() == 2; }));
+    CHECK(r.engine->seqTake() == SyncTake::Overdub);      // the take still runs
+    CHECK(r.engine->framesPlayed() < 4 * bar);            // inside the block, before any end
+    r.engine->syncSeqEdit();
+    CHECK(r.seq.eventCount(1) == 2);                       // the seq view shows it
+    REQUIRE(t.stop());
+    CHECK(notes() == 2);                                   // and STOP lands it no second time
+    r.engine->closeSeqEdit();
+}
+
 TEST_CASE("song engine: the seq view on an empty bar makes a block of its first notes", "[song][seqedit]") {
     Rig r;
     REQUIRE(r.open("Demo"));
@@ -1917,6 +1996,89 @@ TEST_CASE("song engine: a frozen track bounces with nothing rendered", "[song][b
     }
 }
 
+
+TEST_CASE("song engine: a live freeze records the next pass of the loop and the song plays on", "[song][freeze]") {
+    /* At unity: the track's fader is on its engine while the song plays. */
+    const float volume = GENERATE(1.0f, 0.5f);
+    const int16_t heard = volume == 1.0f ? 8191 : 16383;
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        auto& s = r.engine->song();
+        s.bpm = 120.0f;
+        REQUIRE(s.addSeqTrack(0, SeqSource::Kit, 0));
+        s.tracks[0].volume = volume;
+        s.armed = 0;
+        s.setLiveKit(0);
+        s.loop = true;
+        s.loopStart = 0;
+        s.loopEnd = 1;
+    }
+    r.engine->commit();
+    CHECK_FALSE(r.engine->freezeTrackLive(0));            // stopped: nothing to hear
+    std::vector<float> out(kBlock * 2), bus(kBlock * 2, 0.25f);
+    REQUIRE(r.engine->play(0));
+    REQUIRE(waitFor([&] { r.block(out, bus); return r.engine->positionBars() > 0.2; }));
+    REQUIRE(r.engine->freezeTrackLive(0));
+    CHECK_FALSE(r.engine->freezeTrackLive(0));            // one at a time
+    CHECK(r.engine->freezeState(0) == FreezeState::Freezing);
+    bool startedAtLoop = false;
+    for (int i = 0; i < 8000 && r.engine->bounceStatus().state == BounceState::Running; ++i) {
+        const double was = r.engine->positionBars();
+        r.block(out, bus);
+        if (r.engine->bounceStatus().framesDone == 0 && r.engine->positionBars() < was) startedAtLoop = true;
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    const BounceStatus st = r.engine->bounceStatus();
+    REQUIRE(st.state == BounceState::Done);
+    CHECK(startedAtLoop);
+    CHECK(r.engine->playing());                           // nothing stopped
+    CHECK(r.platform.routeListened == 0);                 // the kits' engine, heard
+    CHECK(r.platform.captureEnded >= 1);
+    CHECK(st.framesTotal == r.engine->framesPerBar());
+    CHECK(r.engine->freezeState(0) == FreezeState::Frozen);
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        const auto& tr = r.engine->song().tracks[0];
+        REQUIRE(tr.freeze.size() == 1);
+        CHECK(tr.freeze[0].bar == 0);
+        CHECK(tr.freeze[0].bars == 1);
+        const auto pcm = readWavData(r.engine->song().clipPath(tr.freeze[0].file));
+        REQUIRE(pcm.size() == 2 * (size_t)st.framesTotal);
+        CHECK(pcm.front() == heard);
+        CHECK(pcm.back() == heard);
+    }
+    CHECK(segmentsOf(*r.engine, 0) == 0);                 // armed: still live
+
+    SECTION("the kits' engine to another track plays it from its freeze") {
+        {
+            std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+            auto& s = r.engine->song();
+            REQUIRE(s.addSeqTrack(1, SeqSource::Kit, 1));
+            s.armed = 1;
+            s.setLiveKit(1);
+        }
+        r.engine->commit();
+        CHECK(segmentsOf(*r.engine, 0) == 1);
+    }
+    SECTION("a muted track is not frozen: its freeze would be silence") {
+        {
+            std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+            r.engine->song().tracks[0].muted = true;
+        }
+        r.engine->commit();
+        CHECK_FALSE(r.engine->freezeTrackLive(0));
+    }
+    SECTION("a stop cancels the next one") {
+        REQUIRE(r.engine->freezeTrackLive(0));
+        r.engine->stop();
+        REQUIRE(waitFor([&] { return r.engine->bounceStatus().state != BounceState::Running; }));
+        CHECK(r.engine->bounceStatus().state == BounceState::Failed);
+        CHECK(r.engine->freezeState(0) == FreezeState::Frozen);   // the last one stands
+    }
+    r.engine->stop();
+}
 
 TEST_CASE("song engine: a frozen seq track keeps its notes and plays its freeze while not armed", "[song][freeze]") {
     Rig r;
@@ -4055,4 +4217,72 @@ TEST_CASE("song engine: undoing a deleted or moved track brings back its input, 
         REQUIRE(r.engine->undo());
         CHECK(armed() == 2);
     }
+}
+
+TEST_CASE("song engine: a REC's beat one is heard on the next lap, though its pass lands after the wrap", "[song][songtake]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    struct Count { std::atomic<int> pad5{0}; } heard;
+    r.seq.setSink([](void* ctx, uint8_t pad, uint8_t, bool on) {
+        if (on && pad == 5) ++static_cast<Count*>(ctx)->pad5;
+    }, &heard);
+    const uint32_t bar = r.engine->framesPerBar();
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        auto& s = r.engine->song();
+        s.bpm = 120.0f;
+        s.loop = true;
+        s.loopStart = 0;
+        s.loopEnd = 1;
+    }
+    r.engine->commit();
+    Take t(r);
+    REQUIRE(t.start(0, SyncTake::Record));
+    t.hit(5, 0, bar / 16);                                // beat one of lap one
+    /* Up to the wrap with nothing landed, then a few blocks past it -- the
+     * worker lands the pass while lap two's beat one is already behind. */
+    t.to(bar - kBlock);
+    const int before = heard.pad5.load();
+    t.to(bar + 4 * kBlock);
+    REQUIRE(waitFor([&] {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        return r.engine->song().tracks[0].clips.size() == 1;
+    }));
+    for (int i = 0; i < 4; ++i) r.block(t.out, t.bus);
+    CHECK(heard.pad5.load() == before + 1);               // once, late, not skipped to lap three
+    t.to(2 * bar - kBlock);
+    CHECK(heard.pad5.load() == before + 1);               // and not again in lap two
+    REQUIRE(t.stop());
+}
+
+TEST_CASE("song engine: a hit made as REC is pressed, before the song has started, is its beat one", "[song][songtake]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    const uint32_t bar = r.engine->framesPerBar();
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        auto& s = r.engine->song();
+        s.bpm = 120.0f;
+        s.loop = true;
+        s.loopStart = 0;
+        s.loopEnd = 1;
+    }
+    r.engine->commit();
+    REQUIRE(r.engine->recordSeq(0, SyncTake::Record, 0));
+    /* No count-in: the song primes its ring first, and the finger is down
+     * already -- it was lost. */
+    r.seq.noteIn(5, 100);
+    Take t(r);
+    REQUIRE(waitFor([&] { r.block(t.out, t.bus); return r.engine->framesPlayed() > 0; }, 20000));
+    t.to(bar / 16);
+    r.seq.noteOut(5);
+    t.to(bar + bar / 4);
+    REQUIRE(t.stop());
+    std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+    const auto& cs = r.engine->song().tracks[0].clips;
+    REQUIRE(cs.size() == 1);
+    REQUIRE(cs[0].notes);
+    REQUIRE(cs[0].notes->notes.size() == 1);
+    CHECK(cs[0].notes->notes[0].pad == 5);
+    CHECK(cs[0].notes->notes[0].tick == 0);
 }

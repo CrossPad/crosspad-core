@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "crosspad/synth/DrumSynth.hpp"
+
 #ifndef KIT_LOADER_MAX_SAMPLES_PER_PAD
 #define KIT_LOADER_MAX_SAMPLES_PER_PAD 8
 #endif
@@ -44,6 +46,10 @@ public:
     bool dirtyModified = false;
     uint8_t note = 0;
     uint8_t playbackMode = 0; // 0=one shot, 1=hold (stop on release), 2=loop (toggle)
+    /// The pad plays the drum synthesizer instead of its samples (kit.json
+    /// "source": "synth"). Its samples stay listed, so switching back finds them.
+    bool synth = false;
+    DrumSynthParams drum;     // the synth's sound, kit.json "synth": {...}
 
     std::vector<SampleSlot> samples;
     uint8_t sampleCount = 0;
@@ -114,6 +120,8 @@ public:
         volume = source.volume;
         pan = source.pan;
         playbackMode = source.playbackMode;
+        synth = source.synth;
+        drum = source.drum;
 
         samples.clear();
         sampleCount = 0;

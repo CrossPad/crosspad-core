@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "crosspad/sequencer/SequencerTypes.hpp"
+
 #include <cstdint>
 
 /**
@@ -190,6 +192,21 @@ bool  transportTempoFromHost();
 /// The platform's MIDI clock, each time the source of its tempo changes.
 void  transportSetTempoFromHost(bool host);
 
+/// What a board that follows another CrossPad's clock asks that board for.
+enum class TransportRequest : uint8_t { Tempo, Play, Stop };
+/// Where those requests go. @p bpm is set for Tempo only.
+using TransportRequestSink = void (*)(TransportRequest req, float bpm);
+/// The platform sets it while the host whose clock it follows is a CrossPad
+/// that takes requests, and clears it when that host goes quiet. With it set
+/// and the tempo from the host, transportSetTempo() asks the host instead of
+/// moving the local clock (the host's next ticks bring the new tempo back),
+/// and transportPlay() / transportStop() ask the host besides acting here, so
+/// both boards start and stop together. Called from any task.
+void  transportSetRequestSink(TransportRequestSink sink);
+/// True while the tempo comes from a host that takes requests: a tempo
+/// control may edit then, transportTempoFromHost() notwithstanding.
+bool  transportTempoRequestable();
+
 /// The metronome: the click of the clock the tempo lives on, heard whenever
 /// something plays on it -- a pattern, a song with its seq. One switch, the
 /// player's; no transport command flips it. A count-in counts either way.
@@ -204,11 +221,15 @@ void  transportSetClickLevel(float level);
 /// beats are quieter. 1 before a sequencer is published.
 uint8_t transportClickDivision();
 void    transportSetClickDivision(uint8_t div);
+/// What the click sounds like (ClickSound); Click before a sequencer is
+/// published.
+ClickSound transportClickSound();
+void       transportSetClickSound(ClickSound sound);
 /// The count-in before a take started from a stop, in bars: 0 off, 1 or 2.
 /// Off keeps the length, so the Sequencer's PRE turns the same one back on.
 uint8_t transportCountInBars();
 void    transportSetCountInBars(uint8_t bars);
-/// The metronome as the player last left it (on, level, division, count-in),
+/// The metronome as the player last left it (on, level, division, sound, count-in),
 /// from PlatformServices::kvStore; the platform calls it once the sequencer is
 /// published. Each transportSetClick*() above writes its own value back.
 void    transportRestoreClick();

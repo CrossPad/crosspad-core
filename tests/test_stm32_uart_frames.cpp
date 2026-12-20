@@ -180,3 +180,116 @@ TEST_CASE("a pad-touch frame reaches the active pad logic before its hit", "[stm
     touch(4, 1);
     REQUIRE(spy->log.empty());
 }
+
+TEST_CASE("a mouse frame turns the encoder and reaches the platform", "[stm][mouse]") {
+    PadManager pads;
+    CrosspadStatus status;
+    Stm32MessageHandler h;
+    h.init(pads, status);
+    std::vector<std::tuple<bool, bool, bool, uint16_t, uint16_t>> seen;
+    h.setMouseCallback([&](bool attached, bool left, bool middle, uint16_t x, uint16_t y) {
+        seen.emplace_back(attached, left, middle, x, y);
+    });
+
+    // Attached, left and middle down, x 300 (0x02 0x2C), y 17, wheel -2 (0x7E).
+    const uint8_t f[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_MOUSE,
+                         0x07, 0x02, 0x2C, 0x00, 0x11, 0x7E, CROSSPAD_SYSEX_END};
+    h.handleMessage(f, sizeof f);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0] == std::make_tuple(true, true, true, (uint16_t)300, (uint16_t)17));
+    CHECK(h.takeEncoderSteps() == -2);
+
+    const uint8_t gone[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_MOUSE,
+                            0x00, 0x02, 0x2C, 0x00, 0x11, 0x00, CROSSPAD_SYSEX_END};
+    h.handleMessage(gone, sizeof gone);
+    REQUIRE(seen.size() == 2);
+    CHECK(std::get<0>(seen[1]) == false);
+    CHECK(h.takeEncoderSteps() == 0);
+
+    const uint8_t shortFrame[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_MOUSE,
+                                  0x01, 0x00, CROSSPAD_SYSEX_END};
+    h.handleMessage(shortFrame, sizeof shortFrame);
+    CHECK(seen.size() == 2);
+}
+
+TEST_CASE("a USB host notice reaches the platform", "[stm][usbhost]") {
+    PadManager pads;
+    CrosspadStatus status;
+    Stm32MessageHandler h;
+    h.init(pads, status);
+    int code = -1;
+    h.setUsbHostNoticeCallback([&](uint8_t c) { code = c; });
+    for (uint8_t sent : {CROSSPAD_USB_HOST_NOTICE_AUDIO, CROSSPAD_USB_HOST_NOTICE_ESP_ON, CROSSPAD_USB_HOST_NOTICE_ESP_OFF}) {
+        const uint8_t f[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_USB_HOST_NOTICE, sent,
+                             CROSSPAD_SYSEX_END};
+        h.handleMessage(f, sizeof f);
+        CHECK(code == sent);
+    }
+}
+
+TEST_CASE("a keyboard key reaches the platform as a 14-bit code", "[stm][key]") {
+    PadManager pads;
+    CrosspadStatus status;
+    Stm32MessageHandler h;
+    h.init(pads, status);
+    std::vector<uint16_t> seen;
+    h.setKeyCallback([&](uint16_t c) { seen.push_back(c); });
+    const uint8_t a[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY,
+                         0x00, 'a', CROSSPAD_SYSEX_END};
+    const uint8_t ogonek[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY,
+                              0x02, 0x05, CROSSPAD_SYSEX_END};   // U+0105
+    const uint8_t shortFrame[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY,
+                                  0x00, CROSSPAD_SYSEX_END};
+    h.handleMessage(a, sizeof a);
+    h.handleMessage(ogonek, sizeof ogonek);
+    h.handleMessage(shortFrame, sizeof shortFrame);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0] == 'a');
+    CHECK(seen[1] == 0x0105);
+}
+
+TEST_CASE("a keyboard pad-block key reaches the platform as pad and edge", "[stm][key]") {
+    PadManager pads;
+    CrosspadStatus status;
+    Stm32MessageHandler h;
+    h.init(pads, status);
+    std::vector<std::pair<uint8_t, bool>> seen;
+    h.setKeyPadCallback([&](uint8_t p, bool d) { seen.emplace_back(p, d); });
+    const uint8_t down[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY_PAD,
+                            15, 1, CROSSPAD_SYSEX_END};
+    const uint8_t up[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY_PAD,
+                          15, 0, CROSSPAD_SYSEX_END};
+    const uint8_t badPad[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_KEY_PAD,
+                              16, 1, CROSSPAD_SYSEX_END};
+    h.handleMessage(down, sizeof down);
+    h.handleMessage(up, sizeof up);
+    h.handleMessage(badPad, sizeof badPad);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0] == std::make_pair<uint8_t, bool>(15, true));
+    CHECK(seen[1] == std::make_pair<uint8_t, bool>(15, false));
+}
+
+TEST_CASE("another CrossPad's transport message reaches the platform with its 14-bit value", "[stm][peer]") {
+    PadManager pads;
+    CrosspadStatus status;
+    Stm32MessageHandler h;
+    h.init(pads, status);
+    std::vector<std::pair<uint8_t, uint16_t>> seen;
+    h.setPeerTransportCallback([&](uint8_t w, uint16_t v) { seen.emplace_back(w, v); });
+    /* 123.4 BPM = 1234 = 9 << 7 | 82 */
+    const uint8_t tempo[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_PEER_TRANSPORT,
+                             CROSSPAD_PEER_TEMPO, 9, 82, CROSSPAD_SYSEX_END};
+    const uint8_t leader[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_PEER_TRANSPORT,
+                              CROSSPAD_PEER_LEADER, 9, 48, CROSSPAD_SYSEX_END};
+    const uint8_t unknown[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_PEER_TRANSPORT,
+                               4, 0, 0, CROSSPAD_SYSEX_END};
+    const uint8_t shortFrame[] = {CROSSPAD_SYSEX_START, CROSSPAD_SYSEX_MANUFACTURER, CROSSPAD_CMD_PEER_TRANSPORT,
+                                  CROSSPAD_PEER_PLAY, CROSSPAD_SYSEX_END};
+    h.handleMessage(tempo, sizeof tempo);
+    h.handleMessage(leader, sizeof leader);
+    h.handleMessage(unknown, sizeof unknown);
+    h.handleMessage(shortFrame, sizeof shortFrame);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0] == std::make_pair<uint8_t, uint16_t>(CROSSPAD_PEER_TEMPO, 1234));
+    CHECK(seen[1] == std::make_pair<uint8_t, uint16_t>(CROSSPAD_PEER_LEADER, 1200));
+}
