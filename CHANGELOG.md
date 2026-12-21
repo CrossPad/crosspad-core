@@ -15,6 +15,9 @@ are described in their `chore: X.Y.Z` commits.
   level, so two devices that disagree by some ppm neither run dry nor over.
   `write()`/`read()` are lock-free and allocate nothing. Header only; nothing
   in the library uses it yet.
+- `ISampleToolsPlatform::fineOverview()` and `WaveOverview::lo16` / `hi16`: an
+  overview's columns in 16 bits, asked for by a platform whose display is finer
+  than the board's. False by default; the 8-bit columns stay as they were.
 
 ## 2.60.2 — 2026-12-20
 
