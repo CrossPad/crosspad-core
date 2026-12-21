@@ -274,7 +274,7 @@ private:
         // The block sizes, held at their recent largest.
         prodBlock_ = std::max(writeBlock, prodBlock_ * 0.999);
         readBlock_ = std::max({static_cast<double>(burst_), static_cast<double>(lastBurst_),
-                               follows ? readBlock_ : readBlock_ * 0.999});
+                               follows ? readBlock_ : readBlock_ * 0.99});
         // What one read takes, what one write brings, the filter, and room
         // for the wakeups to be late.
         const double target = readBlock_ * ratio_ + prodBlock_ + half_ + margin_;
