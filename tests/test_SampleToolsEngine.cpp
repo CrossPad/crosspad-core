@@ -82,6 +82,8 @@ struct FakePlatform final : ISampleToolsPlatform {
         claims.push_back(on ? codec : -(codec + 1));
         return true;
     }
+    bool fine = false;
+    bool fineOverview() const override { return fine; }
     void log(bool, const char*) override {}
 };
 
@@ -316,6 +318,43 @@ TEST_CASE("SampleToolsEngine draws a file and its envelope", "[sampletools]") {
     REQUIRE(r.tools->requestOverview((r.dir / "none.wav").string(), 0, 0, 4));
     REQUIRE(r.finished() == ToolJob::Failed);
     CHECK(r.tools->jobResult() == "cannot read none.wav");
+}
+
+TEST_CASE("SampleToolsEngine adds 16-bit columns for a platform that asks", "[sampletools]") {
+    Rig r;
+    const std::string wav = (r.dir / "flat.wav").string();
+    writeFlat(wav, 4096, 100);   // too quiet for the 8-bit columns
+    REQUIRE(r.tools->requestOverview(wav, 0, 0, 8));
+    REQUIRE(r.finished() == ToolJob::Ready);
+    CHECK(r.tools->overview().lo16.empty());
+    CHECK(r.tools->overview().hi16.empty());
+
+    r.platform.fine = true;
+    REQUIRE(r.tools->requestOverview(wav, 0, 0, 8));
+    REQUIRE(r.finished() == ToolJob::Ready);
+    CHECK(r.tools->overview().hi[0] == 0);
+    CHECK(r.tools->overview().lo16 == std::vector<int16_t>(8, 100));
+    CHECK(r.tools->overview().hi16 == std::vector<int16_t>(8, 100));
+
+    /* More columns than frames: the line through them, with no holes. */
+    const std::string step = (r.dir / "step.wav").string();
+    {
+        WavWriter w;
+        REQUIRE(w.open(step.c_str(), kRate, 2));
+        const std::vector<int16_t> two = {0, 0, 3000, 3000};
+        REQUIRE(w.write(two.data(), 2));
+        REQUIRE(w.close());
+    }
+    REQUIRE(r.tools->requestOverview(step, 0, 0, 16));
+    REQUIRE(r.finished() == ToolJob::Ready);
+    const WaveOverview ov = r.tools->overview();
+    REQUIRE(ov.lo16.size() == 16);
+    CHECK(ov.lo16[0] == 0);
+    CHECK(ov.hi16[15] == 3000);
+    for (size_t c = 1; c < 16; ++c) {
+        CHECK(ov.lo16[c] <= ov.hi16[c - 1]);
+        CHECK(ov.hi16[c] >= ov.lo16[c - 1]);
+    }
 }
 
 TEST_CASE("SampleToolsEngine saves a region into the recordings", "[sampletools]") {
