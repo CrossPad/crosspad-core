@@ -6,6 +6,16 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.61.0 — 2026-12-22
+
+### Added
+
+- `crosspad/audio/AsyncResampler.hpp`: a stereo ring between two clocks. The
+  reader converts the rate (polyphase windowed sinc) and steers the ring's fill
+  level, so two devices that disagree by some ppm neither run dry nor over.
+  `write()`/`read()` are lock-free and allocate nothing. Header only; nothing
+  in the library uses it yet.
+
 ## 2.60.2 — 2026-12-20
 
 ### Fixed
