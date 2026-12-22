@@ -6,6 +6,14 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.62.0 — 2026-12-22
+
+### Added
+
+- `AppRegistry::unregisterApp()`, for a platform that installs and removes apps
+  while it runs, and `CROSSPAD_MAX_APPS` (24 unless the build defines another
+  number). A build that uses neither is as it was.
+
 ## 2.61.0 — 2026-12-22
 
 ### Added
