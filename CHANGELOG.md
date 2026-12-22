@@ -6,6 +6,14 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.61.0 — 2026-12-22
+
+### Added
+
+- `PadManager::lastPlayerPress()`: the last press a player made (what the
+  input tap sees, whatever pad logic is active), as a stamp that changes with
+  every press -- the Sequencer polls it for the pad hit last.
+
 ## 2.60.2 — 2026-12-20
 
 ### Fixed
