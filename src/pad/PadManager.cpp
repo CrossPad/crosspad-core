@@ -124,9 +124,10 @@ void PadManager::handlePadPress(uint8_t padIdx, uint8_t velocity, EventSource so
     const DispatchScope dispatch(*this, source);
     const std::shared_ptr<IPadLogicHandler>& handler = dispatch.handler;
 
-    if (inputTap_ && !dispatch.buttons &&
-        source != EventSource::SequencerCallback && source != EventSource::App) {
-        inputTap_(inputTapCtx_, padIdx, velocity);
+    if (!dispatch.buttons && source != EventSource::SequencerCallback && source != EventSource::App) {
+        const uint32_t n = playerPresses_.fetch_add(1, std::memory_order_relaxed) + 1;
+        lastPlayerPress_.store((n << 4) | padIdx, std::memory_order_release);
+        if (inputTap_) inputTap_(inputTapCtx_, padIdx, velocity);
     }
 
     // Update internal state (thread-safe write)

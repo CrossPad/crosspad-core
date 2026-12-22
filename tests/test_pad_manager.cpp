@@ -327,6 +327,31 @@ TEST_CASE("PadManager: the input tap sees played pads, not the sequencer's", "[p
     }
 }
 
+TEST_CASE("PadManager: the last player press is stamped, whatever logic is active", "[pad]") {
+    test::CoreTestPlatform platform;
+    REQUIRE(platform.init());
+    auto& pm = platform.padManager;
+    CHECK(pm.lastPlayerPress() == 0);
+
+    pm.registerPadLogic("Dummy", std::make_shared<DummyPadLogic>());
+    pm.setActivePadLogic("Dummy");
+    pm.handlePadPress(5, 90);
+    const uint32_t first = pm.lastPlayerPress();
+    CHECK((first & 0xF) == 5);
+
+    SECTION("the same pad again is a new stamp") {
+        pm.handlePadPress(5, 90);
+        CHECK(pm.lastPlayerPress() != first);
+        CHECK((pm.lastPlayerPress() & 0xF) == 5);
+    }
+
+    SECTION("the sequencer's playback and an app's own leave it") {
+        pm.handlePadPress(2, 100, EventSource::SequencerCallback);
+        pm.handlePadPress(3, 100, EventSource::App);
+        CHECK(pm.lastPlayerPress() == first);
+    }
+}
+
 namespace {
 
 // Counts the presses and releases that reach it; buttons-only on request.

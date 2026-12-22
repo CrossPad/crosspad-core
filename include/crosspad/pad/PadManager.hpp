@@ -84,6 +84,12 @@ public:
     using InputTap = void (*)(void* ctx, uint8_t padIdx, uint8_t velocity);
     /// Install the InputTap (one at a time; nullptr removes it).
     void setInputTap(InputTap tap, void* ctx) { inputTap_ = tap; inputTapCtx_ = ctx; }
+    /// The last press a player made -- the ones the InputTap sees, whatever
+    /// pad logic is active -- as a stamp that changes with every press: the
+    /// pad in the low 4 bits, a count above them; 0 before the first. For a
+    /// screen that polls which pad was hit last without missing a short hit
+    /// between two polls (the Sequencer's selected pad).
+    uint32_t lastPlayerPress() const { return lastPlayerPress_.load(std::memory_order_acquire); }
     /// Who made the last press or release of @p padIdx. Per pad, not per
     /// call: a take playing pad 3 while a finger holds pad 5 answers each
     /// right.
@@ -293,6 +299,8 @@ private:
     uint8_t padVelocity_[16] = {0};
     std::atomic<EventSource> pressSource_[16] = {};
     std::atomic<uint8_t>     pressPerformance_[16] = {};   ///< PadPerformance::pack()
+    std::atomic<uint32_t>    playerPresses_{0};
+    std::atomic<uint32_t>    lastPlayerPress_{0};          ///< lastPlayerPress()
     uint8_t padPressure_[16] = {0};
     int8_t padPan_[16] = {0};
     /// The map every lookup reads, from any thread; the kit's own pads are

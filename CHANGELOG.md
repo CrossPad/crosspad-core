@@ -53,6 +53,14 @@ on ESP-IDF, 1 elsewhere, and a build may define it.
 
 ### Added
 
+- `crosspad/audio/AsyncResampler.hpp`: a stereo ring between two clocks. The
+  reader converts the rate (polyphase windowed sinc) and steers the ring's fill
+  level, so two devices that disagree by some ppm neither run dry nor over.
+  `write()`/`read()` are lock-free and allocate nothing; silence costs next to
+  nothing. Header only; nothing in the library uses it yet.
+- `ISampleToolsPlatform::fineOverview()` and `WaveOverview::lo16` / `hi16`: an
+  overview's columns in 16 bits, asked for by a platform whose display is finer
+  than the board's. False by default; the 8-bit columns stay as they were.
 - `AppRegistry::unregisterApp()`, for a platform that installs and removes apps
   while it runs, and `CROSSPAD_MAX_APPS` (24 unless the build defines another
   number). A build that uses neither is as it was.
@@ -72,14 +80,9 @@ on ESP-IDF, 1 elsewhere, and a build may define it.
 
 ### Added
 
-- `crosspad/audio/AsyncResampler.hpp`: a stereo ring between two clocks. The
-  reader converts the rate (polyphase windowed sinc) and steers the ring's fill
-  level, so two devices that disagree by some ppm neither run dry nor over.
-  `write()`/`read()` are lock-free and allocate nothing; silence costs next to
-  nothing. Header only; nothing in the library uses it yet.
-- `ISampleToolsPlatform::fineOverview()` and `WaveOverview::lo16` / `hi16`: an
-  overview's columns in 16 bits, asked for by a platform whose display is finer
-  than the board's. False by default; the 8-bit columns stay as they were.
+- `PadManager::lastPlayerPress()`: the last press a player made (what the
+  input tap sees, whatever pad logic is active), as a stamp that changes with
+  every press -- the Sequencer polls it for the pad hit last.
 
 ## 2.60.2 — 2026-12-20
 
