@@ -683,3 +683,68 @@ TEST_CASE("PadLedController: a dimmed Loop pad stays visible whatever its playin
     REQUIRE(peakOf(strip.pixels[1]) >= crosspad::PadLedController::kDimmedMinPeak - 1);
     REQUIRE(peakOf(strip.pixels[1]) < 0x31);               // still dimmer than playing
 }
+
+TEST_CASE("PadManager: a kit's notes outlive its pads", "[pad]") {
+    test::CoreTestPlatform platform;
+    REQUIRE(platform.init());
+    auto& pm = platform.padManager;
+
+    auto kit = std::make_unique<Pad[]>(16);
+    for (uint8_t i = 0; i < 16; ++i) {
+        kit[i].number = i;
+        kit[i].note = static_cast<uint8_t>(60 + i);
+    }
+    pm.loadPadConfig(kit.get(), 16);
+    pm.setPadNote(3, 90);
+    REQUIRE(kit[3].note == 90);          // the kit is written along
+
+    kit.reset();                         // under ASan a lookup of the kit fails
+    REQUIRE(pm.getPadForMidiNote(65) == 5);
+    REQUIRE(pm.getPadForMidiNote(90) == 3);
+    REQUIRE(pm.getMidiNoteForPad(3) == 90);
+
+    pm.loadPadConfig(nullptr, 0);
+    pm.setPadNote(3, 91);
+    REQUIRE(pm.getPadNote(3) == 91);
+    REQUIRE(pm.getPadNote(5) == 65);
+}
+
+TEST_CASE("PadManager: withPadsHeld() keeps pad callbacks out", "[pad]") {
+    test::CoreTestPlatform platform;
+    REQUIRE(platform.init());
+    auto& pm = platform.padManager;
+
+    struct Reader : DummyPadLogic {
+        std::atomic<bool> held{false}, inside{false};
+        std::atomic<int> presses{0}, overlaps{0};
+        void onPadPress(PadManager&, uint8_t, uint8_t) override {
+            inside = true;
+            if (held) ++overlaps;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            if (held) ++overlaps;
+            inside = false;
+            ++presses;
+        }
+    };
+    auto logic = std::make_shared<Reader>();
+    pm.registerPadLogic("Reader", logic);
+    pm.setActivePadLogic("Reader");
+
+    std::atomic<bool> stop{false};
+    std::thread midi([&] {
+        while (!stop) { pm.handlePadPress(0, 100); pm.handlePadRelease(0); }
+    });
+    while (logic->presses == 0) std::this_thread::yield();
+    for (int i = 0; i < 20; ++i) {
+        pm.withPadsHeld([&] {
+            logic->held = true;
+            if (logic->inside) ++logic->overlaps;
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            logic->held = false;
+        });
+        std::this_thread::sleep_for(std::chrono::microseconds(300));
+    }
+    stop = true;
+    midi.join();
+    REQUIRE(logic->overlaps == 0);
+}

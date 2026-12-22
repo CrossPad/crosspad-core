@@ -14,6 +14,13 @@ are described in their `chore: X.Y.Z` commits.
   writer write (a device whose callback renders the engine) keeps nothing
   waiting in the ring. No delay at equal rates, the filter's otherwise.
   `read()` is as it was, and a reader may change between the two.
+- `PadManager::withPadsHeld()`: runs a change with no pad callback under way,
+  for a platform that frees its kit list while notes arrive on another thread.
+
+### Fixed
+
+- `PadManager`'s note lookups read its own map, not the loaded kit's pads: a
+  note that arrived while the kit list was scanned again read freed memory.
 
 ## 2.62.0 — 2026-12-22
 
