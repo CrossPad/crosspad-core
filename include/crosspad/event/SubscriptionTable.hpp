@@ -11,9 +11,8 @@
  * handler may subscribe, unsubscribe and post (a nested dispatch on the same
  * thread). It runs on any number of threads at once.
  *
- * Blocks with std::mutex / std::condition_variable, which must block through
- * the scheduler: true on ESP-IDF and Arduino-ESP32 (pthread over FreeRTOS)
- * and on a host OS, not inside the FreeRTOS POSIX simulator's tasks.
+ * Blocks with std::mutex / std::condition_variable (on ESP-IDF and
+ * Arduino-ESP32 pthread over FreeRTOS).
  */
 
 #include "crosspad/event/IEventBus.hpp"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <atomic>
 #include <crosspad/kit/IKitManager.hpp>
 #include <crosspad/kit/KitPathUtils.hpp>
 #include <ArduinoJson.h>
@@ -75,7 +76,7 @@ protected:
     ArduinoJson::Allocator* jsonAllocator_ = nullptr;
     std::string rootPrefix_;
     std::vector<KitInfo> kits_;
-    int currentKitId_ = -1;
+    std::atomic<int> currentKitId_{-1};   ///< a load on a worker sets it, the pads read it
 
     /// Kit whose pads are still parsed but which is no longer current.
     /// Held until releaseRetiredKit() is called from the reader thread.
