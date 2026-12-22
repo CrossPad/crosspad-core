@@ -46,3 +46,21 @@ TEST_CASE("AppRegistry: getSelectedApp returns highest priority", "[app]") {
     REQUIRE(selected != nullptr);
     REQUIRE(selected->priority >= 20);
 }
+
+TEST_CASE("AppRegistry: an unregistered app is gone and the others keep their order", "[app]") {
+    registerTestApps();
+    auto& registry = AppRegistry::getInstance();
+    const size_t before = registry.getAppCount();
+    registry.registerApp({ "Passing1", "", 1 });
+    registry.registerApp({ "Passing2", "", 1 });
+
+    REQUIRE(registry.unregisterApp("Passing1"));
+    REQUIRE(registry.getAppCount() == before + 1);
+    REQUIRE(registry.findApp("Passing1") == nullptr);
+    REQUIRE(std::string(registry.getApps()[before].name) == "Passing2");
+    REQUIRE_FALSE(registry.unregisterApp("Passing1"));
+
+    REQUIRE(registry.unregisterApp("Passing2"));
+    REQUIRE(registry.getAppCount() == before);
+    REQUIRE(registry.findApp("CoreTestApp1") != nullptr);
+}
