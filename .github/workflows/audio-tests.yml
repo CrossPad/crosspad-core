@@ -4,18 +4,18 @@ on:
   push:
     branches: [main, feat/audio-tests-tier1]
     paths:
-      - 'include/crosspad/audio/**'
-      - 'include/crosspad/synth/**'
-      - 'include/crosspad/settings/AudioEngineSettings.hpp'
+      - 'include/**'
+      - 'src/**'
       - 'tests/**'
+      - 'CMakeLists.txt'
       - '.github/workflows/audio-tests.yml'
   pull_request:
     branches: [main]
     paths:
-      - 'include/crosspad/audio/**'
-      - 'include/crosspad/synth/**'
-      - 'include/crosspad/settings/AudioEngineSettings.hpp'
+      - 'include/**'
+      - 'src/**'
       - 'tests/**'
+      - 'CMakeLists.txt'
       - '.github/workflows/audio-tests.yml'
   workflow_dispatch:
 
@@ -74,3 +74,31 @@ jobs:
       - name: Audio-only filter (verbose, fails fast)
         working-directory: tests
         run: ./build/crosspad_core_tests "[audio]" --reporter console
+
+  # The board's compiler: what the host accepts and the ESP32-S3 does not
+  # (uint32_t is unsigned long there). tests/esp32/CMakeLists.txt.
+  esp32-compile:
+    name: Compiles for the ESP32-S3
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.CI_RUNNER || 'ubuntu-latest' }}
+    container:
+      image: ghcr.io/crosspad/crosspad-ci:v5.5.5-1@sha256:d89e2175ab2371eca90278a6a8774108b9387775344b2bbf837eabc2a30036bd
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      volumes:
+        - crosspad-ci-cache-${{ github.event.repository.name }}-${{ github.ref == 'refs/heads/main' && 'trusted' || 'untrusted' }}:/cache
+    env:
+      CCACHE_DIR: /cache/ccache
+      CCACHE_MAXSIZE: 500M
+      IDF_CCACHE_ENABLE: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -C tests/esp32 reconfigure
+          ninja -C tests/esp32/build "esp-idf/$(basename "$PWD")/lib$(basename "$PWD").a"
