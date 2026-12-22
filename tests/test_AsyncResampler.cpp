@@ -273,6 +273,69 @@ TEST_CASE("AsyncResampler: one clock and one rate passes samples through", "[aud
     CHECK(out == in);
 }
 
+TEST_CASE("AsyncResampler: a reader that has the writer write", "[audio][resampler]") {
+    for (const uint32_t inRate : kRates)
+        for (const uint32_t outRate : kRates) {
+            constexpr uint32_t kIn = 128;
+            AsyncResampler rs;
+            rs.configure({inRate, outRate, kIn, 256, false});
+            std::vector<float> in(kIn * 2), out(2048 * 2), kept;
+            uint64_t wrote = 0;
+            uint32_t seed = 1;
+            const auto pulled = [&](uint32_t frames) {
+                for (uint32_t lacks = rs.lacking(frames); lacks > 0; lacks = lacks > kIn ? lacks - kIn : 0) {
+                    for (uint32_t i = 0; i < kIn; ++i, ++wrote)
+                        in[2 * i] = in[2 * i + 1] =
+                            static_cast<float>(kAmp * std::sin(2 * kPi * 997 * wrote / inRate));
+                    REQUIRE(rs.write(in.data(), kIn, 1) == kIn);
+                }
+                REQUIRE(rs.lacking(frames) == 0);
+                REQUIRE(rs.readPulled(out.data(), frames) == frames);
+            };
+            for (int n = 0; n < 400; ++n) {   // a device whose blocks are never the same
+                seed = seed * 1103515245u + 12345u;
+                const uint32_t frames = 1 + ((seed >> 16) % 1100);
+                pulled(frames);
+                if (n > 3) kept.insert(kept.end(), out.begin(), out.begin() + frames * 2);
+            }
+            double f = 997.0 / outRate, amp = 0;
+            const double resid = fitSine(kept.data(), 60000, f, amp);
+            CAPTURE(inRate, outRate, amp);
+            CHECK(20 * std::log10(resid / kAmp) < -80);
+            CHECK(std::fabs(f * outRate / 997 - 1) * 1e6 < 1);
+            // What waits is less than a block and the one to spare: no delay but the filter's.
+            CHECK(rs.latencyMs() < (inRate == outRate ? 0.01f : 2.0f));
+            CHECK(rs.stats().underruns == 0);
+        }
+}
+
+TEST_CASE("AsyncResampler: from steered to pulled and back", "[audio][resampler]") {
+    AsyncResampler rs;
+    rs.configure({44100, 48000, 128, 256, false});
+    const std::vector<float> in(256, 0.25f);
+    std::vector<float> out(512);
+    int64_t t = 1;
+    const auto steered = [&](int blocks) {
+        uint32_t got = 0;
+        for (int i = 0; i < blocks; ++i, t += 5333333) {
+            for (int k = 0; k < 2; ++k) rs.write(in.data(), 128, t);
+            got = rs.read(out.data(), 256, t);
+        }
+        return got;
+    };
+    REQUIRE(steered(20) == 256);
+    const float waited = rs.latencyMs();
+    const uint32_t lacks = rs.lacking(256);     // what waited is gone
+    CHECK(lacks > 256);
+    for (uint32_t n = 0; n < lacks; n += 128) rs.write(in.data(), 128, t);
+    CHECK(rs.readPulled(out.data(), 256) == 256);
+    CHECK(rs.latencyMs() < waited / 4);
+    steered(1);                                 // its room has to fill first
+    CHECK(out[0] == 0.0f);
+    CHECK(steered(20) == 256);
+    CHECK(rs.stats().underruns == 0);
+}
+
 TEST_CASE("AsyncResampler: a reader that pulls in bursts", "[audio][resampler]") {
     Run r;
     r.inRate = 44100;

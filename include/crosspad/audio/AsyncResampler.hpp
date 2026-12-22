@@ -16,6 +16,12 @@
  * nanoseconds of one monotonic clock shared by both sides: the fill level is
  * judged as if the writer produced continuously, not a block at a time, which
  * would otherwise show as a slow sawtooth when the two block periods are close.
+ *
+ * Where the reader can have the writer write (a device that asks for its
+ * sound, an engine that renders on that thread) there is one clock and nothing
+ * to steer: lacking() says how much a read still needs, readPulled() takes it,
+ * and the delay is the filter's alone, or none at equal rates. A reader may
+ * change between the two ways from one read to the next.
  */
 
 #include "crosspad/audio/AudioRingBuffer.hpp"
@@ -36,6 +42,21 @@
 namespace crosspad {
 
 class AsyncResampler {
+    // Ahead of who uses them: their type is deduced.
+    static auto into(float* stereo) {
+        return [stereo](uint32_t at, const float* src, uint32_t n) {
+            std::memcpy(stereo + at * 2, src, n * 2 * sizeof(float));
+        };
+    }
+    static auto into(int16_t* stereo) {
+        return [stereo](uint32_t at, const float* src, uint32_t n) {
+            for (uint32_t i = 0; i < n * 2; ++i) {
+                const float v = std::min(32767.0f, std::max(-32768.0f, src[i] * 32768.0f));
+                stereo[at * 2 + i] = static_cast<int16_t>(std::lrintf(v));
+            }
+        };
+    }
+
 public:
     struct Config {
         uint32_t inRate  = 48000;
@@ -99,6 +120,8 @@ public:
         correctionPpm_.store(0);
         fillStat_.store(0);
         targetStat_.store(0);
+        pulled_ = false;
+        pulledStat_.store(false);
         prodBlock_ = cfg_.inBlock;
         lastReadNs_ = 0;
         burst_ = lastBurst_ = sinceSteer_ = 0;
@@ -125,20 +148,31 @@ public:
     // ── Reader ────────────────────────────────────────────────────────────
 
     /// Fills all @p frames; returns how many carry signal (the rest, silence).
-    uint32_t read(float* stereo, uint32_t frames, int64_t nowNs) {
-        return pull(frames, nowNs, [stereo](uint32_t at, const float* src, uint32_t n) {
-            std::memcpy(stereo + at * 2, src, n * 2 * sizeof(float));
-        });
+    uint32_t read(float* stereo, uint32_t frames, int64_t nowNs) { return pull(frames, nowNs, into(stereo)); }
+    uint32_t read(int16_t* stereo, uint32_t frames, int64_t nowNs) { return pull(frames, nowNs, into(stereo)); }
+
+    /// Input frames to write before readPulled(@p frames) has all it needs.
+    /// The first call after read() drops what that kept waiting.
+    uint32_t lacking(uint32_t frames) {
+        if (!pulled_) {
+            pulled_ = true;
+            pulledStat_.store(true, std::memory_order_relaxed);
+            discard(ring_.available() / 2);
+            silentPast();
+            recovering_ = false;
+            correctionPpm_.store(0, std::memory_order_relaxed);
+        }
+        if (frames == 0) return 0;
+        const size_t there = ring_.available() / 2 + (straight() ? 0 : have_);
+        // Rounding may put the last one on either side of a frame: one to spare.
+        const size_t need = straight() ? frames
+            : static_cast<size_t>(pos_ + (frames - 1) * ratio_) + half_ + 2;
+        return static_cast<uint32_t>(need > there ? need - there : 0);
     }
 
-    uint32_t read(int16_t* stereo, uint32_t frames, int64_t nowNs) {
-        return pull(frames, nowNs, [stereo](uint32_t at, const float* src, uint32_t n) {
-            for (uint32_t i = 0; i < n * 2; ++i) {
-                const float v = std::min(32767.0f, std::max(-32768.0f, src[i] * 32768.0f));
-                stereo[at * 2 + i] = static_cast<int16_t>(std::lrintf(v));
-            }
-        });
-    }
+    /// read() of a reader that saw to lacking() first.
+    uint32_t readPulled(float* stereo, uint32_t frames)   { return drain(frames, into(stereo)); }
+    uint32_t readPulled(int16_t* stereo, uint32_t frames) { return drain(frames, into(stereo)); }
 
     // ── Any thread ────────────────────────────────────────────────────────
 
@@ -157,6 +191,7 @@ public:
     /// Delay the conversion adds, ms: the ring at its target and the filter.
     float latencyMs() const {
         if (passthrough_) return 0;
+        if (pulledStat_.load(std::memory_order_relaxed)) return straight() ? 0 : half_ * 1000.0f / cfg_.inRate;
         const float target = targetStat_.load(std::memory_order_relaxed);
         return (target + half_) * 1000.0f / cfg_.inRate;
     }
@@ -200,6 +235,9 @@ private:
         }
     }
 
+    /// One rate: a pulled read needs no filter.
+    bool straight() const { return cfg_.inRate == cfg_.outRate; }
+
     template <class Fill>
     uint32_t push(uint32_t frames, int64_t nowNs, Fill fill) {
         float tmp[512];
@@ -242,6 +280,14 @@ private:
         pos_ = 0;
     }
 
+    /// The filter's past, before the first sample, is silence.
+    void silentPast() {
+        have_ = half_ - 1;
+        loud_ = 0;
+        std::fill(work_.begin(), work_.begin() + have_ * 2, 0.0f);
+        pos_ = half_ - 1;
+    }
+
     void discard(size_t frames) {
         float tmp[512];
         while (frames > 0) {
@@ -255,6 +301,11 @@ private:
     uint32_t pull(uint32_t frames, int64_t nowNs, Emit emit) {
         if (frames == 0) return 0;
         if (passthrough_) return pullThrough(frames, emit);
+        if (pulled_) {   // the writer is on its own again
+            pulled_ = false;
+            pulledStat_.store(false, std::memory_order_relaxed);
+            starve();
+        }
 
         written_.load(std::memory_order_acquire);
         const double writeBlock = writeBlock_.load(std::memory_order_relaxed);
@@ -302,10 +353,7 @@ private:
             primed_ = true;
             filtered_ = 0;
             sinceSteer_ = 0;
-            // The filter's past, before the first sample, is silence.
-            have_ = half_ - 1;
-            std::fill(work_.begin(), work_.begin() + have_ * 2, 0.0f);
-            pos_ = half_ - 1;
+            silentPast();
         } else if (!follows && level > 2 * target + cfg_.inRate * 0.05) {
             discard(static_cast<size_t>(level - target));
             level = target;
@@ -330,8 +378,21 @@ private:
             margin_ = std::max(baseMargin(), margin_ - dt * cfg_.inRate * 0.00002);
         }
         sinceSteer_ += frames;
-        const double step = ratio_ * (1.0 + corr_);
+        const uint32_t done = convertAll(frames, ratio_ * (1.0 + corr_), emit);
+        if (done < frames) {
+            silence(emit, done, frames - done);
+            // Whether a pausable writer stopped shows only once it is back.
+            if (!cfg_.pausable) countUnderrun(frames - done);
+            recovering_ = true;
+            missed_ = cfg_.pausable ? frames - done : 0;
+            pausesSeen_ = pauses_.load(std::memory_order_relaxed);
+            starve();
+        }
+        return done;
+    }
 
+    template <class Emit>
+    uint32_t convertAll(uint32_t frames, double step, Emit emit) {
         uint32_t done = 0;
         float out[kChunk * 2];
         while (done < frames) {
@@ -341,14 +402,17 @@ private:
             done += got;
             if (got < want) break;
         }
+        return done;
+    }
+
+    template <class Emit>
+    uint32_t drain(uint32_t frames, Emit emit) {
+        if (straight()) return pullThrough(frames, emit);
+        const uint32_t done = convertAll(frames, ratio_, emit);
         if (done < frames) {
             silence(emit, done, frames - done);
-            // Whether a pausable writer stopped shows only once it is back.
-            if (!cfg_.pausable) countUnderrun(frames - done);
-            recovering_ = true;
-            missed_ = cfg_.pausable ? frames - done : 0;
-            pausesSeen_ = pauses_.load(std::memory_order_relaxed);
-            starve();
+            underruns_.fetch_add(1, std::memory_order_relaxed);
+            shortFrames_.fetch_add(frames - done, std::memory_order_relaxed);
         }
         return done;
     }
@@ -459,6 +523,7 @@ private:
     size_t have_ = 0;          ///< frames in work_
     size_t loud_ = 0;          ///< frames of work_ up to the last that is not silent
     double pos_ = 0;           ///< next output, in frames of work_
+    bool   pulled_ = false;    ///< the last read was readPulled()'s
     bool   primed_ = false;
     bool   recovering_ = false;  ///< ran out, not primed again yet
     uint64_t missed_ = 0;
@@ -473,6 +538,7 @@ private:
     uint32_t sinceSteer_ = 0;             ///< output frames since the loop ran
     double filtered_ = 0;
 
+    std::atomic<bool>     pulledStat_{false};
     std::atomic<uint32_t> underruns_{0};
     std::atomic<uint32_t> resyncs_{0};
     std::atomic<uint64_t> shortFrames_{0};

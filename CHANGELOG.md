@@ -6,6 +6,15 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.63.0 — 2026-12-22
+
+### Added
+
+- `AsyncResampler::lacking()` and `readPulled()`: a reader that can have the
+  writer write (a device whose callback renders the engine) keeps nothing
+  waiting in the ring. No delay at equal rates, the filter's otherwise.
+  `read()` is as it was, and a reader may change between the two.
+
 ## 2.62.0 — 2026-12-22
 
 ### Added
