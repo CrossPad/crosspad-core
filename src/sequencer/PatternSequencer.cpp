@@ -1101,9 +1101,10 @@ void PatternSequencer::playback()
         return;
     }
     /* From where it stopped: the clock holds its position through a stop,
-     * and resetClick() is what takes it back to bar one. */
-    clock_->startAt(clock_->positionSamples());
-    lastPos_ = clock_->leadPosition();
+     * and resetClick() is what takes it back to bar one. The first window
+     * opens where it starts, not where a render since then has it: beat one
+     * was skipped when a block fell in between. */
+    lastPos_ = clock_->startAt(clock_->positionSamples());
     mapPos_ = mapFrom_ = 0;
     setTransport(SequencerMode::Playback, SequencerState::Running);
 }
@@ -1115,13 +1116,11 @@ void PatternSequencer::playbackAt(uint32_t pos, uint8_t countInBeats)
     if (clock_->running()) stop();
     mapPos_ = mapFrom_ = pos;
     if (countInBeats) {
-        clock_->startCountIn(countInBeats, pos);
-        preBeatPos_ = lastPos_ = clock_->leadPosition();
+        preBeatPos_ = lastPos_ = clock_->startCountIn(countInBeats, pos);
         setTransport(SequencerMode::Playback, SequencerState::PreBeat);
         return;
     }
-    clock_->startAt(pos);
-    lastPos_ = clock_->leadPosition();
+    lastPos_ = clock_->startAt(pos);
     setTransport(SequencerMode::Playback, SequencerState::Running);
 }
 
@@ -1132,18 +1131,14 @@ void PatternSequencer::startTake(SequencerMode m)
     const uint8_t beats = clock_->running() ? 0 : countInBeats();
     const uint32_t held = clock_->positionSamples();
     if (beats) {
-        clock_->startCountIn(beats, held);
-        preBeatPos_ = lastPos_ = held;
+        preBeatPos_ = lastPos_ = clock_->startCountIn(beats, held);
         setTransport(m, SequencerState::PreBeat);
         return;
     }
     /* Into a running loop the window the next poll fires carries on, as in
      * playback(): set to now, a note due since the last poll was skipped at
      * the very press that punched in. */
-    if (!clock_->running()) {
-        clock_->startAt(held);
-        lastPos_ = clock_->leadPosition();
-    }
+    if (!clock_->running()) lastPos_ = clock_->startAt(held);
     setTransport(m, SequencerState::Running);
 }
 

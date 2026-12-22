@@ -106,11 +106,14 @@ public:
     void start() { startAt(0); }
     /// Start already @p pos samples into the loop: for a transport that is
     /// not the loop's own, such as a song timeline the pattern is laid on.
-    void startAt(uint32_t pos) {
+    /// Returns where in the loop that is: by then the clock may have moved on.
+    uint32_t startAt(uint32_t pos) {
         const uint32_t loop = loopSamples();
-        post(loop ? pos % loop : 0, 0);
+        pos = loop ? pos % loop : 0;
+        post(pos, 0);
         running_.store(true, std::memory_order_release);
         fireHook(true);
+        return pos;
     }
     /// Start with @p beats of count-in: the click counts them -- audible even
     /// when the click is off, that is what a count-in is for -- while the
@@ -119,11 +122,13 @@ public:
     /// so the hand-over lands on the sample, not on the next poll. The
     /// transport hook hears this start from takeCountInEnded(), at beat one.
     /// @p pos is where the loop starts after it, as for startAt().
-    void startCountIn(uint8_t beats, uint32_t pos = 0) {
+    uint32_t startCountIn(uint8_t beats, uint32_t pos = 0) {
         countInEnded_.store(false, std::memory_order_relaxed);
         const uint32_t loop = loopSamples();
-        post(loop ? pos % loop : 0, samplesPerBeat_ * beats);
+        pos = loop ? pos % loop : 0;
+        post(pos, samplesPerBeat_ * beats);
         running_.store(true, std::memory_order_release);
+        return pos;
     }
     /// True once, from the task that polls the sequencer, after a count-in
     /// has handed over (the lead's); tells the transport hook then, so MIDI Start goes out

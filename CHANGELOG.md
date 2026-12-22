@@ -25,6 +25,14 @@ A platform that sets none of these (no lead, no queue, no render clock) plays
 as before. `CROSSPAD_NOTE_TIME` leaves the code out where nothing sets them: 0
 on ESP-IDF, 1 elsewhere, and a build may define it.
 
+### Fixed
+
+- A pattern's first hit is not lost at the start. `PatternSequencer` read the
+  position off the clock it had just started; a block rendered in between (MIDI
+  Start was on its way out) had moved it past beat one. A bounce of a scene
+  could miss its first hit. `MetronomeNode::startAt()` and `startCountIn()`
+  return the position they start from.
+
 ## 2.63.0 — 2026-12-22
 
 ### Added
