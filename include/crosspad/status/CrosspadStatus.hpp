@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 #include "crosspad/fw/Semver.hpp"
@@ -13,7 +14,7 @@ public:
     bool usbChargingBusy = false;
     bool batteryFault = false;
     bool usbStatus = false;
-    bool chargingStatus = false;
+    std::atomic<bool> chargingStatus{false};
     bool usbFault = false;
     bool imuInt1 = false;
     bool sdDetected = false;
@@ -130,10 +131,10 @@ public:
     bool sdCardDetected = false;
     bool imuDetected = false;
     /// SoC 0..100; negative = no battery fitted.
-    int8_t batteryPct = 0;
+    std::atomic<int8_t> batteryPct{0};
     /// Running on the battery with the cell nearly empty. The STM turns the
     /// unit off by itself shortly after (VBAT < 3.25 V for 30 s).
-    bool batteryLow = false;
+    std::atomic<bool> batteryLow{false};
 
     /// What a host companion (a DAW script's worker, a browser tab) last
     /// reported through the HOST_INFO companion verb. hostSeenUs is IClock

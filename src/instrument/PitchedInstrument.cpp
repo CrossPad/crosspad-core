@@ -93,6 +93,13 @@ bool PitchedInstrument::gateEnter(uint32_t maxSpins, void (*yield)()) {
     return !rendering_.load(std::memory_order_seq_cst);
 }
 
+bool PitchedInstrument::notesLeft(uint32_t maxSpins, void (*yield)()) const {
+    for (uint32_t i = 0; i < maxSpins && notesInFlight_.load(std::memory_order_seq_cst) != 0; ++i) {
+        if (yield) yield();
+    }
+    return notesInFlight_.load(std::memory_order_seq_cst) == 0;
+}
+
 void PitchedInstrument::gateExit() {
     gated_.store(false, std::memory_order_seq_cst);
 }
@@ -105,12 +112,13 @@ CROSSPAD_COLD SampleBank* PitchedInstrument::installBank(SampleBank* bank, const
     // engine, so by the time setBank() has published the new pointer nobody is
     // inside a render that could still be reading the previous bank's PCM. The
     // mutation flag closes the other door: noteOn/noteOff arrive from the
-    // event task, which the gate does not stop, and a note published between
-    // allNotesOff() and setBank() would be a voice pointing into a freed bank.
+    // event task, which the gate does not stop. One that came before the flag
+    // is waited for, or it would put a voice of the freed bank among the new.
     const bool renderQuiet = gateEnter(maxSpins, yield);
     SampleBank* old = bank_.load(std::memory_order_acquire);
 
     beginMutation();
+    const bool notesQuiet = notesLeft(maxSpins, yield);
     allNotesOff();
     setBank(bank);
     setParams(p);
@@ -122,7 +130,7 @@ CROSSPAD_COLD SampleBank* PitchedInstrument::installBank(SampleBank* bank, const
     endMutation();
     gateExit();
 
-    if (safeToFree) *safeToFree = renderQuiet;
+    if (safeToFree) *safeToFree = renderQuiet && notesQuiet;
     return old;
 }
 
@@ -141,6 +149,7 @@ CROSSPAD_COLD bool PitchedInstrument::editZone(uint8_t zoneIdx, float rootMidi, 
     // answer carries no decision — the notes are silenced either way.
     gateEnter(maxSpins, yield);
     beginMutation();
+    notesLeft(maxSpins, yield);
     allNotesOff();
     const bool ok = bank->editZone(zoneIdx, rootMidi, loopStart, loopEnd, loopXfade, start);
     endMutation();
@@ -149,9 +158,7 @@ CROSSPAD_COLD bool PitchedInstrument::editZone(uint8_t zoneIdx, float rootMidi, 
 }
 
 CROSSPAD_COLD void PitchedInstrument::setBank(SampleBank* bank) {
-    // Voices hold Zone pointers into the old bank; silence them before the
-    // swap. reset() keeps Voice::zone as it is on purpose -- see its comment.
-    for (uint8_t i = 0; i < kMaxVoices; ++i) voices_[i].reset();
+    allNotesOff();   // they play zones of the old one
     bank_.store(bank, std::memory_order_release);
 }
 
@@ -177,18 +184,18 @@ CROSSPAD_COLD void PitchedInstrument::setParams(const InstrumentParams& p) {
     for (;;) {
         uint8_t sounding = 0;
         int oldest = -1;
-        uint64_t oldestOrder = 0;
+        uint32_t oldestOrder = 0;
         for (uint8_t i = 0; i < kMaxVoices; ++i) {
-            Voice& v = voices_[i];
-            if (!v.active.load(std::memory_order_relaxed) || v.fading) continue;
+            if (!sounds(voices_[i].state.load(std::memory_order_acquire))) continue;
+            const uint32_t order = voices_[i].order.load(std::memory_order_relaxed);
             ++sounding;
-            if (oldest < 0 || v.order < oldestOrder) {
+            if (oldest < 0 || order < oldestOrder) {
                 oldest = i;
-                oldestOrder = v.order;
+                oldestOrder = order;
             }
         }
         if (sounding <= mv || oldest < 0) break;
-        retire(voices_[oldest], rel);
+        ask(voices_[oldest], VoiceState::Capped);
     }
 }
 
@@ -200,40 +207,44 @@ void PitchedInstrument::setPadMix(uint8_t pad, int volume, int pan) {
                        std::memory_order_relaxed);
 }
 
-void PitchedInstrument::retire(Voice& v, float ms) {
-    const float samples = ms * static_cast<float>(sampleRate_) * kMsToSeconds;
-    v.fading = true;
-    v.releasing = true;
-    // Below one sample there is no ramp to run: the step is the whole envelope
-    // and the voice is gone on the next frame it renders.
-    v.releaseStep = (samples >= 1.0f) ? (v.env / samples) : v.env;
+void PitchedInstrument::ask(Voice& v, VoiceState to) {
+    VoiceState s = v.state.load(std::memory_order_relaxed);
+    while (s >= VoiceState::Held && s < to
+           && !v.state.compare_exchange_weak(s, to, std::memory_order_relaxed)) {}
+}
+
+bool PitchedInstrument::claim(uint8_t i, VoiceState was) {
+    std::atomic<VoiceState>& state = voices_[i].state;
+    if (!state.compare_exchange_strong(was, VoiceState::Claimed, std::memory_order_seq_cst)) return false;
+    // The render says which slot it is in before it looks at the slot's state:
+    // either it sees the claim and passes, or it is seen here.
+    if (rendered_.load(std::memory_order_seq_cst) != i) return true;
+    VoiceState mine = VoiceState::Claimed;   // or Free: it ended meanwhile
+    state.compare_exchange_strong(mine, was, std::memory_order_relaxed);
+    return false;
 }
 
 int PitchedInstrument::findVoiceSlot() {
     const uint8_t maxV = maxVoices_.load(std::memory_order_relaxed);
     const bool overloaded = overloaded_.load(std::memory_order_relaxed);
 
-    // One pass answers all three questions: how many voices count against the
-    // cap, where a free slot is, and which of the counted ones gives way.
-    // That is a voice already in its release before a held one -- taking a
-    // held note out of a chord is the steal anyone hears, a tail on its way
-    // out mostly is not -- and the oldest of those.
-    // The rank is the allocation order with the top bit set for a held note:
-    // the lowest rank gives way.
-    constexpr uint64_t kHeld = 1ull << 63;
+    // How many voices count against the cap, and which of them gives way: one
+    // already in its release before a held one -- taking a held note out of a
+    // chord is the steal anyone hears, a tail on its way out mostly is not --
+    // and the oldest of those. The rank is the allocation order with the top
+    // bit set for a held note: the lowest rank gives way.
+    constexpr uint32_t kHeldRank = 1u << 31;
     uint8_t sounding = 0;
-    int freeSlot = -1;
+    bool anyFree = false;
     int victim = -1;
-    uint64_t victimRank = 0;
+    uint32_t victimRank = 0;
     for (uint8_t i = 0; i < kMaxVoices; ++i) {
-        Voice& v = voices_[i];
-        if (!v.active.load(std::memory_order_relaxed)) {
-            if (freeSlot < 0) freeSlot = i;
-            continue;
-        }
-        if (v.fading) continue;
+        const VoiceState s = voices_[i].state.load(std::memory_order_acquire);
+        if (s == VoiceState::Free) anyFree = true;
+        if (!sounds(s)) continue;
         ++sounding;
-        const uint64_t rank = v.releasing ? v.order : (v.order | kHeld);
+        const uint32_t order = voices_[i].order.load(std::memory_order_relaxed);
+        const uint32_t rank = s == VoiceState::Released ? order : (order | kHeldRank);
         if (victim < 0 || rank < victimRank) {
             victim = i;
             victimRank = rank;
@@ -241,53 +252,91 @@ int PitchedInstrument::findVoiceSlot() {
     }
     // Over budget, a note may not add a voice: it takes one's place.
     const bool shed = overloaded && sounding > 0 && sounding < maxV;
-    if (sounding < maxV && !shed && freeSlot >= 0) return freeSlot;
-
-    // At the cap: the chosen voice gives way. It keeps its own slot and fades
-    // there, so the new note takes a free one — kFadeSlots exist so that
-    // there is one.
-    if (victim >= 0) retire(voices_[victim], kStealFadeMs);
-    steals_.fetch_add(1, std::memory_order_relaxed);
-    if (shed) sheds_.fetch_add(1, std::memory_order_relaxed);
-    if (freeSlot >= 0) return freeSlot;
-
-    // Steals arriving faster than kStealFadeMs can retire them: every slot is
-    // busy and the only thing left to take is a fade in progress. Cutting the
-    // oldest of those is a click on a voice that is already most of the way
-    // down, which is still the better answer than dropping the note.
-    int oldestFading = -1;
-    uint64_t oldestOrder = 0;
-    for (uint8_t i = 0; i < kMaxVoices; ++i) {
-        Voice& v = voices_[i];
-        if (!v.active.load(std::memory_order_relaxed) || !v.fading) continue;
-        if (oldestFading < 0 || v.order < oldestOrder) {
-            oldestFading = i;
-            oldestOrder = v.order;
-        }
+    if (sounding >= maxV || shed || !anyFree) {
+        // The chosen voice gives way. It keeps its own slot and fades there,
+        // so the new note takes a free one — kFadeSlots exist so that there
+        // is one.
+        if (victim >= 0) ask(voices_[victim], VoiceState::Stolen);
+        steals_.fetch_add(1, std::memory_order_relaxed);
+        if (shed) sheds_.fetch_add(1, std::memory_order_relaxed);
     }
-    if (oldestFading < 0) return -1;
-    voices_[oldestFading].reset();
-    return oldestFading;
+
+    // The render holds one slot at a time, so a claim it refuses is made good
+    // by the next slot, or by the next look.
+    for (int look = 0; look < 3; ++look) {
+        for (uint8_t i = 0; i < kMaxVoices; ++i) {
+            if (voices_[i].state.load(std::memory_order_relaxed) == VoiceState::Free
+                && claim(i, VoiceState::Free)) return i;
+        }
+        // Steals arriving faster than kStealFadeMs can retire them: every slot
+        // is busy and the only thing left to take is a fade in progress.
+        // Cutting the oldest of those is a click on a voice that is already
+        // most of the way down, still better than dropping the note.
+        const uint8_t busy = rendered_.load(std::memory_order_relaxed);
+        int oldest = -1;
+        VoiceState oldestState = VoiceState::Free;
+        uint32_t oldestOrder = 0;
+        for (uint8_t i = 0; i < kMaxVoices; ++i) {
+            const VoiceState s = voices_[i].state.load(std::memory_order_acquire);
+            if (s < VoiceState::Capped || i == busy) continue;
+            const uint32_t order = voices_[i].order.load(std::memory_order_relaxed);
+            if (oldest < 0 || order < oldestOrder) {
+                oldest = i;
+                oldestState = s;
+                oldestOrder = order;
+            }
+        }
+        if (oldest >= 0 && claim(static_cast<uint8_t>(oldest), oldestState)) return oldest;
+    }
+    return -1;
+}
+
+void PitchedInstrument::give(NoteOp op, uint8_t midiNote, uint8_t velocity, uint8_t pad) {
+    NoteEvent e;
+    e.op = static_cast<uint8_t>(op);
+    e.note = midiNote;
+    e.velocity = velocity;
+    e.pad = pad;
+    if (NoteQueue* q = queue()) {
+        e.at = NoteTime::frame();
+        if (q->push(e, midiNote)) return;
+    }
+    play(e);
 }
 
 void PitchedInstrument::noteOn(uint8_t midiNote, uint8_t velocity, uint8_t pad) {
-    if (mutating_.load(std::memory_order_seq_cst)) return;
+    give(NoteOp::On, midiNote, velocity, pad);
+}
+
+void PitchedInstrument::noteOff(uint8_t midiNote) { give(NoteOp::Off, midiNote, 0, 0); }
+
+void PitchedInstrument::allNotesOff() {
+    freeAll();
+    if (queue()) give(NoteOp::AllOff, 0, 0, 0);   // and what is still on its way
+}
+
+void PitchedInstrument::play(const NoteEvent& e) {
+    if (e.op == static_cast<uint8_t>(NoteOp::AllOff)) return freeAll();
+    if (e.op == static_cast<uint8_t>(NoteOp::Off)) {
+        if (!mutating_.load(std::memory_order_seq_cst)) release(e.note);
+        return;
+    }
+    // Counted before the flag is read, both sequentially consistent: a loader
+    // that raised the flag and then finds no note in flight knows none is
+    // about to put a zone of the bank it replaces among the voices.
+    notesInFlight_.fetch_add(1, std::memory_order_seq_cst);
+    if (!mutating_.load(std::memory_order_seq_cst)) startVoice(e.note, e.velocity, e.pad);
+    notesInFlight_.fetch_sub(1, std::memory_order_seq_cst);
+}
+
+void PitchedInstrument::startVoice(uint8_t midiNote, uint8_t velocity, uint8_t pad) {
     SampleBank* bank = bank_.load(std::memory_order_acquire);
     if (!bank) return;
     const Zone* z = bank->nearestZone(static_cast<float>(midiNote));
     if (!z || !z->pcm || z->length == 0) return;
 
-    const float rel = releaseMs_.load(std::memory_order_relaxed);
-    const float relSamples = rel * static_cast<float>(sampleRate_) * kMsToSeconds;
-
     // Retrigger: the sounding voice on this note releases rather than cuts.
-    for (uint8_t i = 0; i < kMaxVoices; ++i) {
-        if (voices_[i].active.load(std::memory_order_relaxed)
-            && !voices_[i].releasing && voices_[i].note == midiNote) {
-            voices_[i].releasing = true;
-            voices_[i].releaseStep = (relSamples > 0.0f) ? (voices_[i].env / relSamples) : voices_[i].env;
-        }
-    }
+    release(midiNote);
 
     const int slot = findVoiceSlot();
     if (slot < 0) return;
@@ -299,11 +348,10 @@ void PitchedInstrument::noteOn(uint8_t midiNote, uint8_t velocity, uint8_t pad) 
     v.phase = static_cast<uint64_t>(z->start) * kOne;
     v.inc = static_cast<uint64_t>(ratio * static_cast<double>(kOne) + 0.5);
     if (v.inc == 0) v.inc = 1;
-    v.order = nextOrder_++;
-    v.note = midiNote;
+    v.order.store(nextOrder_.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
+    v.note.store(midiNote, std::memory_order_relaxed);
     v.pad = (pad < kPads) ? pad : 0xFF;
-    v.releasing = false;
-    v.fading = false;
+    v.answered = VoiceState::Held;
 
     const int vol = (pad < kPads) ? padVolume_[pad].load(std::memory_order_relaxed)
                                   : kUngriddedVolume;
@@ -330,43 +378,29 @@ void PitchedInstrument::noteOn(uint8_t midiNote, uint8_t velocity, uint8_t pad) 
         v.env = 1.0f;
         v.attackStep = 0.0f;
     }
-    v.releaseStep = (relSamples > 0.0f) ? (1.0f / relSamples) : 1.0f;
 
-    // The audio thread only looks at a voice once it is active; the release
-    // store makes everything written above visible before that flag is, or the
-    // first block would render with the gain and envelope the slot held before.
-    v.active.store(true, std::memory_order_release);
-
-    // The mutation flag is checked on both sides of the publish. The entry
-    // check rejects a note that arrives while the loader is working; this one
-    // closes the other window -- a noteOn that passed the entry check, then
-    // got descheduled, and would otherwise publish a voice pinning a zone of
-    // the bank the loader is about to free (its allNotesOff() already ran).
-    // Whichever of the two orderings the sequentially consistent flag lands
-    // in, the note is dropped rather than left pointing at freed PCM.
-    if (mutating_.load(std::memory_order_seq_cst)) {
-        v.active.store(false, std::memory_order_relaxed);
-        return;
-    }
+    // The voice is the render's from here, with everything written above.
+    v.state.store(VoiceState::Held, std::memory_order_release);
 
     lastNoteHz_.store(noteToHz(midiNote), std::memory_order_relaxed);
 }
 
-void PitchedInstrument::noteOff(uint8_t midiNote) {
-    if (mutating_.load(std::memory_order_seq_cst)) return;
-    const float rel = releaseMs_.load(std::memory_order_relaxed);
-    const float relSamples = rel * static_cast<float>(sampleRate_) * kMsToSeconds;
+void PitchedInstrument::release(uint8_t midiNote) {
     for (uint8_t i = 0; i < kMaxVoices; ++i) {
         Voice& v = voices_[i];
-        if (v.active.load(std::memory_order_relaxed) && !v.releasing && v.note == midiNote) {
-            v.releasing = true;
-            v.releaseStep = (relSamples > 0.0f) ? (v.env / relSamples) : v.env;
+        if (v.state.load(std::memory_order_acquire) == VoiceState::Held
+            && v.note.load(std::memory_order_relaxed) == midiNote) {
+            ask(v, VoiceState::Released);
         }
     }
 }
 
-void PitchedInstrument::allNotesOff() {
-    for (uint8_t i = 0; i < kMaxVoices; ++i) voices_[i].reset();
+void PitchedInstrument::freeAll() {
+    for (uint8_t i = 0; i < kMaxVoices; ++i) {
+        VoiceState s = voices_[i].state.load(std::memory_order_relaxed);
+        while (s >= VoiceState::Held
+               && !voices_[i].state.compare_exchange_weak(s, VoiceState::Free, std::memory_order_relaxed)) {}
+    }
 }
 
 CROSSPAD_COLD void PitchedInstrument::onPrepare(uint32_t maxFrames, uint32_t sampleRate) {
@@ -377,12 +411,17 @@ CROSSPAD_COLD void PitchedInstrument::onPrepare(uint32_t maxFrames, uint32_t sam
     scopeTap_.setSampleRate(sampleRate_);
 }
 
-void PitchedInstrument::renderVoice(Voice& v, uint32_t frames) {
-    // One load of the zone pointer for the whole block: mix() checked it is
-    // non-null, and reset() never clears it, but a re-read would let the
-    // compiler observe a slot another task has meanwhile written.
-    const Zone* const zp = v.zone;
-    const Zone& z = *zp;
+bool PitchedInstrument::renderVoice(Voice& v, VoiceState state, uint32_t frames) {
+    const Zone& z = *v.zone;
+    const bool releasing = state > VoiceState::Held;
+    if (state != v.answered) {
+        v.answered = state;
+        const float ms = state == VoiceState::Stolen ? kStealFadeMs : releaseMs_.load(std::memory_order_relaxed);
+        const float samples = ms * static_cast<float>(sampleRate_) * kMsToSeconds;
+        // Below one sample there is no ramp to run: the step is the whole
+        // envelope and the voice is gone on the next frame it renders.
+        v.releaseStep = (samples >= 1.0f) ? (v.env / samples) : v.env;
+    }
     const bool looping = (z.loopEnd > z.loopStart);
     const uint64_t loopStartQ = static_cast<uint64_t>(z.loopStart) * kOne;
     const uint64_t loopSpanQ = looping
@@ -407,8 +446,6 @@ void PitchedInstrument::renderVoice(Voice& v, uint32_t frames) {
     const float scale = kInt16Norm * v.gain;
 
     for (uint32_t n = 0; n < frames; ++n) {
-        if (!v.active.load(std::memory_order_relaxed)) { dst[n] = 0.0f; continue; }
-
         const int64_t i = static_cast<int64_t>(v.phase >> 32);
         const float frac = static_cast<float>(static_cast<uint32_t>(v.phase))
                          * kFracNorm;
@@ -440,12 +477,10 @@ void PitchedInstrument::renderVoice(Voice& v, uint32_t frames) {
         dst[n] = y * scale * v.env;
 
         // envelope
-        if (v.releasing) {
+        bool ended = false;
+        if (releasing) {
             v.env -= v.releaseStep;
-            if (v.env <= 0.0f) {
-                v.env = 0.0f;
-                v.active.store(false, std::memory_order_relaxed);
-            }
+            ended = v.env <= 0.0f;
         } else if (v.attackStep > 0.0f && v.env < 1.0f) {
             v.env += v.attackStep;
             if (v.env > 1.0f) v.env = 1.0f;
@@ -461,9 +496,14 @@ void PitchedInstrument::renderVoice(Voice& v, uint32_t frames) {
                 v.phase = loopStartQ + (v.phase - loopStartQ) % loopSpanQ;
             }
         } else if ((v.phase >> 32) + 1 >= static_cast<uint64_t>(z.length)) {
-            v.active.store(false, std::memory_order_relaxed);
+            ended = true;
+        }
+        if (ended) {
+            std::fill(dst + n + 1, dst + frames, 0.0f);
+            return false;
         }
     }
+    return true;
 }
 
 void PitchedInstrument::mix(float* out, uint32_t frames) {
@@ -473,14 +513,18 @@ void PitchedInstrument::mix(float* out, uint32_t frames) {
     // honest about every path through mix(), not just the one that renders.
     rendering_.store(true, std::memory_order_seq_cst);
     lastSilent_ = true;
-    if (gated_.load(std::memory_order_seq_cst)) {
-        rendering_.store(false, std::memory_order_seq_cst);
+    const bool gated = gated_.load(std::memory_order_seq_cst);
+    auto part = [&](uint32_t from, uint32_t n) {
         // A gated block still happened, and it was silent. Say so, or the view
         // would hold the last waveform for the whole kit swap.
-        publishScope(frames, true);
-        return;
+        if (gated) publishScope(n, true);
+        else renderBlock(out + static_cast<size_t>(from) * 2, n);   // publishes its own mono sum
+    };
+    if (NoteQueue* q = queue()) {
+        q->render(RenderClock::main().blockAt(), frames, part, [this](const NoteEvent& e) { play(e); });
+    } else {
+        part(0, frames);
     }
-    renderBlock(out, frames);   // publishes its own mono sum
     rendering_.store(false, std::memory_order_seq_cst);
 }
 
@@ -506,11 +550,10 @@ void PitchedInstrument::renderBlock(float* out, uint32_t frames) {
     if (bank_.load(std::memory_order_acquire)) {
         for (uint8_t i = 0; i < kMaxVoices; ++i) {
             Voice& v = voices_[i];
-            // Pairs with the release store in noteOn(): a voice seen active
-            // here has its zone, phase and gains fully written. A slot that
-            // has never been used still has a null zone, so it is skipped.
-            if (!v.active.load(std::memory_order_acquire) || !v.zone) continue;
-            renderVoice(v, frames);
+            rendered_.store(i, std::memory_order_seq_cst);   // before the look: claim()
+            const VoiceState state = v.state.load(std::memory_order_seq_cst);
+            if (state < VoiceState::Held) continue;
+            const bool goesOn = renderVoice(v, state, frames);
             lastSilent_ = false;
             if (captureScope) {
                 for (uint32_t n = 0; n < frames; ++n) mono[n] += scratch_[n];
@@ -521,7 +564,9 @@ void PitchedInstrument::renderBlock(float* out, uint32_t frames) {
                 meters_.note(v.pad, peak * dsp::maxOf(v.gainL, v.gainR));
             }
             dsp::macPanned(out, scratch_.data(), frames, v.gainL, v.gainR);
+            if (!goesOn) v.state.store(VoiceState::Free, std::memory_order_release);
         }
+        rendered_.store(kMaxVoices, std::memory_order_release);
     }
 
     if (captureScope) publishScope(frames, false);
@@ -530,7 +575,7 @@ void PitchedInstrument::renderBlock(float* out, uint32_t frames) {
 uint8_t PitchedInstrument::activeVoices() const {
     uint8_t n = 0;
     for (uint8_t i = 0; i < kMaxVoices; ++i) {
-        if (voices_[i].active.load(std::memory_order_relaxed)) ++n;
+        if (voices_[i].state.load(std::memory_order_relaxed) >= VoiceState::Held) ++n;
     }
     return n;
 }
@@ -538,8 +583,7 @@ uint8_t PitchedInstrument::activeVoices() const {
 uint8_t PitchedInstrument::soundingVoices() const {
     uint8_t n = 0;
     for (uint8_t i = 0; i < kMaxVoices; ++i) {
-        const Voice& v = voices_[i];
-        if (v.active.load(std::memory_order_relaxed) && !v.fading) ++n;
+        if (sounds(voices_[i].state.load(std::memory_order_relaxed))) ++n;
     }
     return n;
 }

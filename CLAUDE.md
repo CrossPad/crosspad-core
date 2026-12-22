@@ -33,7 +33,9 @@ cmake --build build
 ./build/crosspad_core_tests --reporter compact      # or a tag filter, e.g. "[audio]"
 ```
 
-Windows: `tests\build.bat` (VS 2022 vcvarsall + VS cmake). `tests/test_*.cpp` files are globbed and link the whole library (`add_subdirectory` of the repo root), so a new `.cpp` is under test with no list to edit. CI (`.github/workflows/audio-tests.yml`) runs the same commands in the `crosspad-ci` image, but only when `include/crosspad/audio/**`, `include/crosspad/synth/**`, `AudioEngineSettings.hpp`, `tests/**` or the workflow change — run the suite yourself for other changes. There is no lint step.
+Windows: `tests\build.bat` (VS 2022 vcvarsall + VS cmake). `tests/test_*.cpp` files are globbed and link the whole library (`add_subdirectory` of the repo root), so a new `.cpp` is under test with no list to edit. CI (`.github/workflows/audio-tests.yml`) runs the same commands in the `crosspad-ci` image when the headers, the sources, the tests or the workflow change. There is no lint step.
+
+CI also compiles core for the ESP32-S3 (`tests/esp32/`, half a minute; with ESP-IDF's `export.sh` sourced: `idf.py -C tests/esp32 reconfigure`, then `ninja -C tests/esp32/build esp-idf/crosspad-core/libcrosspad-core.a`). `uint32_t` is `unsigned long` there, so `std::min(x, 65535u)` passes on a PC and not on the board.
 
 ## Versioning and Releases
 

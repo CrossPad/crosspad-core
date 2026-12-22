@@ -35,6 +35,11 @@ struct WaveOverview {
     std::vector<int8_t>  lo, hi;           ///< per column, -127..127
     uint32_t             hop = 0;          ///< frames per envelope value, from start
     std::vector<uint8_t> envelope;         ///< level per hop, SliceMath::kEnvDbPerStep dB a step
+    /// The columns for a display finer than the CrossPad's, when the platform
+    /// asks for them (ISampleToolsPlatform::fineOverview()), else empty: in
+    /// sample units, each reaching its neighbour (one line at any zoom), and
+    /// interpolated where there are more columns than frames.
+    std::vector<int16_t> lo16, hi16;
 };
 
 /// A folder on the card as the tools list it: its folders, then its WAVs,

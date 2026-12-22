@@ -6,6 +6,76 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.64.0 — 2026-12-22
+
+### Added
+
+- `NoteTime`, `RenderClock` and `NoteQueue` (`crosspad/audio/`): a note begins
+  at its own frame of the render instead of with the next block. A platform
+  whose device pulls the engine reports each pass to `RenderClock::main()`; an
+  engine takes its notes through a `NoteQueue`, which splits the block at each.
+  `PitchedInstrument::setNoteQueue()` does it for the pitched engine.
+- `MetronomeNode::setLead()`: the clock runs ahead of what is heard, so the
+  pattern names the frame of every hit beforehand and each is on the click to
+  the sample. `leadPosition()`, `stamp()` and `barSamples()` with it; everything
+  else about the position is still what is heard.
+- `PatternSequencer` stamps a played pad with its frame, not with the block.
+
+A platform that sets none of these (no lead, no queue, no render clock) plays
+as before. `CROSSPAD_NOTE_TIME` leaves the code out where nothing sets them: 0
+on ESP-IDF, 1 elsewhere, and a build may define it.
+
+### Fixed
+
+- A pattern's first hit is not lost at the start. `PatternSequencer` read the
+  position off the clock it had just started; a block rendered in between (MIDI
+  Start was on its way out) had moved it past beat one. A bounce of a scene
+  could miss its first hit. `MetronomeNode::startAt()` and `startCountIn()`
+  return the position they start from.
+
+## 2.63.0 — 2026-12-22
+
+### Added
+
+- `AsyncResampler::lacking()` and `readPulled()`: a reader that can have the
+  writer write (a device whose callback renders the engine) keeps nothing
+  waiting in the ring. No delay at equal rates, the filter's otherwise.
+  `read()` is as it was, and a reader may change between the two.
+- `PadManager::withPadsHeld()`: runs a change with no pad callback under way,
+  for a platform that frees its kit list while notes arrive on another thread.
+
+### Fixed
+
+- `PadManager`'s note lookups read its own map, not the loaded kit's pads: a
+  note that arrived while the kit list was scanned again read freed memory.
+
+## 2.62.0 — 2026-12-22
+
+### Added
+
+- `crosspad/audio/AsyncResampler.hpp`: a stereo ring between two clocks. The
+  reader converts the rate (polyphase windowed sinc) and steers the ring's fill
+  level, so two devices that disagree by some ppm neither run dry nor over.
+  `write()`/`read()` are lock-free and allocate nothing; silence costs next to
+  nothing. Header only; nothing in the library uses it yet.
+- `ISampleToolsPlatform::fineOverview()` and `WaveOverview::lo16` / `hi16`: an
+  overview's columns in 16 bits, asked for by a platform whose display is finer
+  than the board's. False by default; the 8-bit columns stay as they were.
+- `AppRegistry::unregisterApp()`, for a platform that installs and removes apps
+  while it runs, and `CROSSPAD_MAX_APPS` (24 unless the build defines another
+  number). A build that uses neither is as it was.
+- `SamplerEngineBase::replacePad()`: one pad of the published kit replaced under
+  a performance; a note takes all of the old pad or all of the new. `SamplerKit`
+  holds a spare pad for it (164 bytes); `kit.pad[p]` reads and writes as before.
+
+### Fixed
+
+- `PitchedInstrument`: a note, a release, a steal, the cap and a new bank no
+  longer write a voice the render is in; `installBank()` waits for a note under
+  way before it calls the old bank free.
+- The pads' LED flags, the transport's state, the battery reading and
+  `PortableKitLoader`'s current kit are atomics: other tasks read them.
+
 ## 2.61.0 — 2026-12-22
 
 ### Added

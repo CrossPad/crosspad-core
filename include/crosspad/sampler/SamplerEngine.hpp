@@ -301,6 +301,10 @@ public:
     /// window, with every voice already stopped.
     void setKit(const SamplerKit* kit);
     const SamplerKit* kit() const { return kit_.load(std::memory_order_acquire); }
+    /// Pad @p pad of the published @p kit becomes @p next while it is played:
+    /// a note takes all of the old one or all of the new. @p wait is called
+    /// while a note is inside the engine (a tick's sleep). Loader thread.
+    void replacePad(SamplerKit& kit, uint8_t pad, const KitPad& next, void (*wait)()) const;
 
     /// Level and pan of a pad, live, without a reload -- what the Pad Mixer
     /// turns. Applies to voices already sounding.

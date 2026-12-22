@@ -165,9 +165,9 @@ private:
     uint8_t brightness_ = 255;
     KeypadAnimationMode currentAnimMode_ = KeypadAnimationMode::NONE;
     KeypadFeedbackMode currentFeedbackMode_ = KeypadFeedbackMode::AFTERTOUCH;
-    bool isAnimating_ = false;
+    std::atomic<bool> isAnimating_{false};
     bool coalesceRefresh_ = false;
-    bool ledsDirty_ = false; // guarded by the strip lock
+    std::atomic<bool> ledsDirty_{false}; ///< set and cleared under the strip lock
     /// Coalesced: a pad's playing state changed, update() repaints. Set from
     /// the audio render, which may not wait for the strip lock.
     std::atomic<bool> repaint_{false};

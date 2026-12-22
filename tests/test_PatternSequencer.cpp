@@ -267,6 +267,30 @@ TEST_CASE("sequencer: stop during the count-in goes idle", "[seq][countin]") {
     REQUIRE(r.seq.countInLeft() == 0);
 }
 
+TEST_CASE("sequencer: beat one plays when the render is quicker than the start", "[seq]") {
+    Rig r;
+    r.seq.setCountIn(false);
+    r.seq.record();
+    r.seq.noteIn(3, 100);
+    r.seq.noteOut(3);
+    r.run(kBlock);
+    r.seq.stop();
+    r.seq.select(0);
+    REQUIRE(r.seq.eventCount(0) == 1);
+    r.fired.clear();
+    /* What hears the transport takes its time (MIDI Start on its way out), and
+     * the render goes on meanwhile. */
+    r.clock.setTransportHook([](bool running, void* ctx) {
+        std::vector<float> out(kBlock * 2);
+        if (running) static_cast<MetronomeNode*>(ctx)->mix(out.data(), kBlock);
+    }, &r.clock);
+    SECTION("PLAY") { r.seq.playback(); }
+    SECTION("a song's PLAY") { r.seq.playbackAt(0); }
+    SECTION("DUB") { r.seq.overdub(); }
+    r.run(kBlock);
+    REQUIRE(r.fired == std::vector<uint8_t>{3});
+}
+
 TEST_CASE("sequencer: playback never counts in", "[seq][countin]") {
     Rig r;
     r.seq.setCountIn(true);

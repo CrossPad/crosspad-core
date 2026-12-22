@@ -19,7 +19,7 @@ void PatternSequencer::noteIn(uint8_t pad, uint8_t velocity)
     if (pad < 16) {
         repVel_[pad].store(velocity ? velocity : 1, std::memory_order_relaxed);
         repPerf_[pad].store(perf.pack(), std::memory_order_relaxed);
-        repPressPos_[pad].store(clock_ ? clock_->positionSamples() : 0, std::memory_order_relaxed);
+        repPressPos_[pad].store(clock_ ? clock_->stamp().pos : 0, std::memory_order_relaxed);
         repPressUs_[pad].store(std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch()).count(),
                                std::memory_order_relaxed);
@@ -46,9 +46,8 @@ void PatternSequencer::stamp(uint8_t pad, uint8_t velocity, uint8_t perf)
      * a pad that waits on a mutex is a missed beat, which is not. */
     if (next == ringTail_.load(std::memory_order_acquire)) return;
 
-    const uint32_t early = clock_->countInSamplesLeft();
-    ring_[head] = { early ? 0u : clock_->positionSamples(), early, pad, velocity, perf,
-                    clock_->elapsedSamples(), !clock_->running() };
+    const auto at = clock_->stamp();
+    ring_[head] = { at.early ? 0u : at.pos, at.early, pad, velocity, perf, at.elapsed, !clock_->running() };
     ringHead_.store(next, std::memory_order_release);
 }
 
@@ -112,10 +111,10 @@ uint32_t PatternSequencer::quantise(uint32_t pos, uint32_t loop) const
     return (loop && snapped >= loop) ? 0 : snapped;
 }
 
-void PatternSequencer::addEvent(uint8_t seq, uint32_t pos, uint8_t pad, uint8_t vel, uint8_t perf)
+void PatternSequencer::addEvent(uint8_t seq, uint32_t pos, uint8_t pad, uint8_t vel, uint8_t perf, bool fresh)
 {
     if (seq >= kNumSequences || counts_[seq] >= kMaxEvents) return;
-    events_[seq][counts_[seq]++] = { pos, pad, vel, 1, perf, 0 };
+    events_[seq][counts_[seq]++] = { pos, pad, vel, fresh, perf, 0 };
     markDirty();
 }
 
@@ -164,10 +163,10 @@ void PatternSequencer::erasePad(uint8_t seq, uint8_t pad)
     markDirty();
 }
 
-void PatternSequencer::drainInput(uint32_t loop)
+void PatternSequencer::drainInput(uint32_t loop, uint32_t head)
 {
     uint32_t tail = ringTail_.load(std::memory_order_relaxed);
-    const uint32_t head = ringHead_.load(std::memory_order_acquire);
+    const uint32_t end = ringHead_.load(std::memory_order_acquire);
     const bool taking = (mode_ == SequencerMode::Record || mode_ == SequencerMode::Overdub)
                         && (state_ == SequencerState::Running || state_ == SequencerState::PreBeat);
     const bool erasing = erasing_.load(std::memory_order_relaxed);
@@ -190,7 +189,7 @@ void PatternSequencer::drainInput(uint32_t loop)
      * its ring first, ~0.1 s, and a finger that came down with REC was lost:
      * the hits wait for it here. */
     const bool waiting = songTaking_.load(std::memory_order_relaxed) && !toSong;
-    while (tail != head && !waiting) {
+    while (tail != end && !waiting) {
         const Hit& h = ring_[tail];
         /* A press made with ERASE held names a pad to take out for as long as
          * it is down: it does not turn into a roll when ERASE lets go first. */
@@ -222,7 +221,10 @@ void PatternSequencer::drainInput(uint32_t loop)
              * straight grid before it is snapped to it. The length is what the
              * finger held, from where it went down, quantised or not. */
             const uint32_t at = quantise(unswung(h.pos, activeSeq_, h.pad), loop);
-            addEvent(activeSeq_, at, h.pad, h.vel, h.perf);
+            /* Heard near the loop's end while the clock's lead is round it
+             * already: the pass being struck is the next one, which plays it. */
+            const bool lastPass = lastPos_ <= head && h.pos > head && h.pos - head > loop / 2;
+            addEvent(activeSeq_, at, h.pad, h.vel, h.perf, !lastPass);
             open(h.pad, at, h.pos, h.elapsed);
         }
         tail = (tail + 1) % kInputRing;
@@ -301,7 +303,7 @@ void PatternSequencer::fireWindow(uint32_t from, uint32_t to, uint8_t route)
          * and the swing is applied on the way out. */
         const uint32_t at = swung(e.pos, activeSeq_, e.pad);
         if (at < from || at >= to) continue;
-        strike(route, e.pad, e.vel, e.perf, e.len, to - at);
+        strike(route, e.pad, e.vel, e.perf, e.len, to - at + after_);
     }
 }
 
@@ -314,10 +316,10 @@ void PatternSequencer::strike(uint8_t route, uint8_t pad, uint8_t vel, uint8_t p
     const uint64_t bit = pad < 16 && route < kRoutes ? (1ull << slot) : 0;
     /* A pad a note still holds lets go before it is struck again. */
     if (held_ & bit) {
-        emit(route, pad, 0, false);
+        emit(route, pad, 0, false, 0, gone);
         held_ &= ~bit;
     }
-    emit(route, pad, vel, true, perf);
+    emit(route, pad, vel, true, perf, gone);
     if (!bit) return;
     if (len > gone) {
         /* Held for as long as it was played: a chord, a sample on HOLD.
@@ -339,7 +341,7 @@ void PatternSequencer::fireNotes(const std::vector<SongNote>& notes, uint32_t lo
     for (const SongNote& n : notes) {
         const uint32_t at = swung(n.pos, loop, feel, n.pad);
         if (at < from || at >= to) continue;
-        strike(route, n.pad, n.vel, n.perf, n.len, to - at);
+        strike(route, n.pad, n.vel, n.perf, n.len, to - at + after_);
     }
 }
 
@@ -353,7 +355,7 @@ void PatternSequencer::releaseHeld(uint32_t samples)
             relLeft_[slot] -= samples;
             continue;
         }
-        emit(slot / 16, slot % 16, 0, false);
+        emit(slot / 16, slot % 16, 0, false, 0, samples - relLeft_[slot]);
         held_ &= ~bit;
     }
 }
@@ -373,10 +375,10 @@ void PatternSequencer::eraseWindow(uint32_t from, uint32_t to)
     markDirty();
 }
 
-void PatternSequencer::emit(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf)
+void PatternSequencer::emit(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf, uint32_t ago)
 {
     if (presses_) {
-        if (pressCount_ < kMaxPresses) presses_[pressCount_++] = { pad, vel, on, perf, route };
+        if (pressCount_ < kMaxPresses) presses_[pressCount_++] = { pad, vel, on, perf, route, (uint16_t)std::min<uint32_t>(ago, 0xFFFF) };
     } else {
         sinkPress(route, pad, vel, on, perf);
     }
@@ -408,13 +410,14 @@ void PatternSequencer::poll()
         n = pressCount_;
         presses_ = nullptr;
     }
-    for (uint16_t i = 0; i < n; ++i)
+    for (uint16_t i = 0; i < n; ++i) {
+        const NoteTime::At when(headAt_ - presses[i].ago);
         sinkPress(presses[i].route, presses[i].pad, presses[i].vel, presses[i].on, presses[i].perf);
+    }
 }
 
 void PatternSequencer::pollLocked()
 {
-
     /* Release what the last pass fired, before anything else. A pad left
      * pressed is not a silent bug: the LED stays lit and every "is this pad
      * pressed" reader answers yes for good -- which is what stopped the
@@ -427,7 +430,8 @@ void PatternSequencer::pollLocked()
     }
 
     const uint32_t loop = clock_->loopSamples();
-    const uint32_t now  = clock_->positionSamples();
+    /* The clock's lead: what is struck now is heard that much later. */
+    const uint32_t now  = clock_->leadPosition(headAt_);
 
     /* The clock hands over from count-in to the loop on its own sample; this
      * only notices, before the hits are drained so the ones made just after
@@ -435,14 +439,14 @@ void PatternSequencer::pollLocked()
     if (state_ == SequencerState::PreBeat) {
         if (!clock_->running()) {
             setTransport(SequencerMode::None, SequencerState::Idle);
-        } else if (!clock_->countingIn()) {
+        } else if (!clock_->leadCountingIn()) {
             setTransport(mode_, SequencerState::Running);
             lastPos_ = preBeatPos_;
         }
     }
     clock_->takeCountInEnded();
 
-    drainInput(loop);
+    drainInput(loop, now);
 
     if (state_ != SequencerState::Running || !clock_->running()) {
         lastPos_ = now;
@@ -467,7 +471,9 @@ void PatternSequencer::pollLocked()
         if (now >= lastPos_) {
             fireRepeats(lastPos_, now, loop, taking);
         } else {
+            after_ = now;
             fireRepeats(lastPos_, loop, loop, taking);
+            after_ = 0;
             fireRepeats(0, now, loop, taking);
         }
     }
@@ -476,7 +482,9 @@ void PatternSequencer::pollLocked()
         if (!mapOn_) fireWindow(lastPos_, now, sceneRoute());
     } else {
         if (replacing) eraseWindow(lastPos_, loop);
+        after_ = now;
         if (!mapOn_) fireWindow(lastPos_, loop, sceneRoute());
+        after_ = 0;
         /* The loop has come round: what was recorded during the pass just
          * ended is now part of the pattern and plays from here on. */
         for (uint8_t s = 0; s < kNumSequences; ++s)
@@ -529,6 +537,9 @@ void PatternSequencer::setSongMapThen(const std::vector<SongSpan>& now, std::vec
                                       uint32_t afterSamples, uint32_t wrapFrom, uint32_t wrapTo)
 {
     std::lock_guard<std::recursive_mutex> lock(editMutex_);
+    /* Counted from what is heard; the notes are struck the clock's lead ahead. */
+    const uint32_t lead = clock_ ? clock_->lead() : 0;
+    afterSamples = afterSamples > lead ? afterSamples - lead : 0;
     setSongMap(afterSamples ? now : later, wrapFrom, wrapTo);
     if (!afterSamples) return;
     mapLater_ = std::move(later);
@@ -538,7 +549,7 @@ void PatternSequencer::setSongMapThen(const std::vector<SongSpan>& now, std::vec
 uint32_t PatternSequencer::songMapLaterIn() const
 {
     std::lock_guard<std::recursive_mutex> lock(editMutex_);
-    return laterLeft_;
+    return laterLeft_ && clock_ ? laterLeft_ + clock_->lead() : laterLeft_;
 }
 
 void PatternSequencer::clearSongMap()
@@ -562,18 +573,18 @@ void PatternSequencer::fireSong(uint32_t samples, uint32_t loop)
     passedCount_ = 0;
     while (laterLeft_ && samples) {
         const uint32_t run = std::min(samples, laterLeft_);
-        fireSongRun(run, loop);
         samples -= run;
+        fireSongRun(run, loop, samples);
         laterLeft_ -= run;
         if (!laterLeft_) {
             map_.swap(mapLater_);
             mapLater_.clear();
         }
     }
-    if (samples) fireSongRun(samples, loop);
+    if (samples) fireSongRun(samples, loop, 0);
 }
 
-void PatternSequencer::fireSongRun(uint32_t samples, uint32_t loop)
+void PatternSequencer::fireSongRun(uint32_t samples, uint32_t loop, uint32_t rest)
 {
     if (!loop) return;
     uint32_t pos = mapPos_;
@@ -601,6 +612,7 @@ void PatternSequencer::fireSongRun(uint32_t samples, uint32_t loop)
             uint32_t left = y - x;
             while (left) {
                 const uint32_t run = std::min(left, len - at);
+                after_ = rest + (samples - step) + (end - y) + (left - run);
                 if (s.notes) fireNotes(*s.notes, len, at, at + run, s.route, s.swingScene);
                 else         fireWindow(at, at + run, s.route);
                 left -= run;
@@ -620,6 +632,7 @@ void PatternSequencer::fireSongRun(uint32_t samples, uint32_t loop)
         }
     }
     mapPos_ = pos;
+    after_ = 0;
 }
 
 uint32_t PatternSequencer::songMapPosition() const
@@ -674,8 +687,17 @@ uint32_t PatternSequencer::songPosOf(const Hit& h, uint32_t loop, uint16_t& lap)
     uint32_t pos = mapPos_.load(std::memory_order_relaxed);
     lap = takeLap_.load(std::memory_order_relaxed);
     /* Stamped just before the last poll read the clock and drained just
-     * after it: a hair behind, not a whole loop ahead. */
-    if (loop && past > loop / 2) return pos > loop - past ? pos - (loop - past) : 0;
+     * after it, or heard while the clock runs its lead ahead: a hair behind,
+     * not a whole loop ahead. */
+    if (loop && past > loop / 2) {
+        const uint32_t behind = loop - past;
+        /* The clock's lead has the map round the region already. */
+        if (lap && mapWrapFrom_ > mapWrapTo_ && pos >= mapWrapTo_ && pos - mapWrapTo_ < behind) {
+            --lap;
+            return mapWrapFrom_ - (behind - (pos - mapWrapTo_));
+        }
+        return pos > behind ? pos - behind : 0;
+    }
     pos += past;
     if (mapWrapFrom_ && pos >= mapWrapFrom_) {
         pos = mapWrapTo_ + (pos - mapWrapFrom_);
@@ -691,7 +713,7 @@ void PatternSequencer::takeSongHit(const Hit& h, uint32_t loop)
     /* A hair early for the take's beat one is that beat, as in a scene; it
      * is struck where the song starts. */
     const bool early = h.early || h.before;
-    const uint32_t raw = early ? mapPos_.load(std::memory_order_relaxed) : songPosOf(h, loop, lap);
+    const uint32_t raw = early ? mapFrom_ : songPosOf(h, loop, lap);
     if (early) lap = takeLap_.load(std::memory_order_relaxed);
     /* The song's grid, not the scene's loop. */
     uint32_t at = quantise(early ? raw : unswung(raw, takeScene_, h.pad), 0);
@@ -797,7 +819,7 @@ void PatternSequencer::applySceneBars(uint8_t seq, uint8_t bars)
          * there as well. Left at the old place it is a window that never
          * closes; put at zero it is every note from bar one to the playhead,
          * struck in one poll. */
-        const uint32_t was = clock_->positionSamples();   // inside the old loop
+        const uint32_t was = clock_->leadPosition();   // inside the old loop
         clock_->setBarCount(bars);
         if (was >= loop) {
             /* lastPos_ below the new end stays: the poll then sees the loop
@@ -981,7 +1003,7 @@ void PatternSequencer::setClickBpm(float bpm)
     /* The clock cannot be moved from here, so take its position as read --
      * firing everything between the old playhead and the rescaled one would
      * empty the pattern into a single poll. */
-    lastPos_ = clock_->positionSamples();
+    lastPos_ = clock_->leadPosition();
 }
 
 /// Append an empty scene and go to it.
@@ -1079,10 +1101,11 @@ void PatternSequencer::playback()
         return;
     }
     /* From where it stopped: the clock holds its position through a stop,
-     * and resetClick() is what takes it back to bar one. */
-    clock_->startAt(clock_->positionSamples());
-    lastPos_ = clock_->positionSamples();
-    mapPos_ = 0;
+     * and resetClick() is what takes it back to bar one. The first window
+     * opens where it starts, not where a render since then has it: beat one
+     * was skipped when a block fell in between. */
+    lastPos_ = clock_->startAt(clock_->positionSamples());
+    mapPos_ = mapFrom_ = 0;
     setTransport(SequencerMode::Playback, SequencerState::Running);
 }
 
@@ -1091,15 +1114,13 @@ void PatternSequencer::playbackAt(uint32_t pos, uint8_t countInBeats)
     if (!clock_) return;
     std::lock_guard<std::recursive_mutex> lock(editMutex_);
     if (clock_->running()) stop();
-    mapPos_ = pos;
+    mapPos_ = mapFrom_ = pos;
     if (countInBeats) {
-        clock_->startCountIn(countInBeats, pos);
-        preBeatPos_ = lastPos_ = clock_->positionSamples();
+        preBeatPos_ = lastPos_ = clock_->startCountIn(countInBeats, pos);
         setTransport(SequencerMode::Playback, SequencerState::PreBeat);
         return;
     }
-    clock_->startAt(pos);
-    lastPos_ = clock_->positionSamples();
+    lastPos_ = clock_->startAt(pos);
     setTransport(SequencerMode::Playback, SequencerState::Running);
 }
 
@@ -1110,18 +1131,14 @@ void PatternSequencer::startTake(SequencerMode m)
     const uint8_t beats = clock_->running() ? 0 : countInBeats();
     const uint32_t held = clock_->positionSamples();
     if (beats) {
-        clock_->startCountIn(beats, held);
-        preBeatPos_ = lastPos_ = held;
+        preBeatPos_ = lastPos_ = clock_->startCountIn(beats, held);
         setTransport(m, SequencerState::PreBeat);
         return;
     }
     /* Into a running loop the window the next poll fires carries on, as in
      * playback(): set to now, a note due since the last poll was skipped at
      * the very press that punched in. */
-    if (!clock_->running()) {
-        clock_->startAt(held);
-        lastPos_ = clock_->positionSamples();
-    }
+    if (!clock_->running()) lastPos_ = clock_->startAt(held);
     setTransport(m, SequencerState::Running);
 }
 
@@ -1507,7 +1524,7 @@ void PatternSequencer::fireRepeats(uint32_t from, uint32_t to, uint32_t loop, bo
             }
             const uint8_t vel = repVel_[pad].load(std::memory_order_relaxed);
             const uint8_t perf = repPerf_[pad].load(std::memory_order_relaxed);
-            strike(route, pad, vel, perf, gate, to - line);
+            strike(route, pad, vel, perf, gate, to - line + after_);
             if (taking && activeSeq_ < kNumSequences) {
                 const uint32_t at = quantise(line, loop);
                 if (padOnLine(activeSeq_, pad, at, replacing)) continue;

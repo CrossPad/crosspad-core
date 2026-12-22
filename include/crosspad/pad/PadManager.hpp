@@ -7,6 +7,7 @@
 #include <vector>
 #include <mutex>
 #include <condition_variable>
+#include <functional>
 #include <atomic>
 #include "crosspad/led/RgbColor.hpp"
 #include "crosspad/led/LedTypes.hpp"
@@ -200,6 +201,7 @@ public:
     // ── Pad configuration ───────────────────────────────────────────────
     /// Take a kit's pads: each pad's colour, pressed colour and note. The
     /// array is kept by pointer, so it must stay alive while it is in use.
+    /// Null lets go of them; the notes stay.
     void loadPadConfig(Pad* pads, uint8_t count);
     /// Set the MIDI note the pad plays.
     void setPadNote(uint8_t padIdx, uint8_t note);
@@ -272,6 +274,11 @@ public:
     /// Re-activate the logic saved by the matching pushPadLogic(). No-op when
     /// the stack is empty. The rules of pushPadLogic() apply.
     void popPadLogic();
+    /// Run @p change with no pad callback under way and none starting, on any
+    /// thread: for taking apart what pad logics read (the kit list). Pads hit
+    /// meanwhile wait. @p change must not hit pads or change the pad logic,
+    /// and this must not be called from a pad callback.
+    void withPadsHeld(const std::function<void()>& change);
 
     /// The LED controller the manager drives.
     PadLedController& getLedController() { return *ledController_; }
@@ -296,7 +303,9 @@ private:
     std::atomic<uint32_t>    lastPlayerPress_{0};          ///< lastPlayerPress()
     uint8_t padPressure_[16] = {0};
     int8_t padPan_[16] = {0};
-    uint8_t padNotes_[16] = {0};
+    /// The map every lookup reads, from any thread; the kit's own pads are
+    /// written along (pads_), never read for it.
+    std::atomic<uint8_t> padNotes_[16] = {};
     uint8_t padChannels_[16] = {0};
     int8_t padChordNotes_[16][8] = {};
 

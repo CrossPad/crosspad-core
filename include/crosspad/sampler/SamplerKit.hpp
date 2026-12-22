@@ -12,8 +12,9 @@
  * wants it: slot indices rather than paths, a phase increment rather than a
  * semitone count, linear gains rather than 0..127.
  *
- * Built by the loader, published to the audio thread as a whole. Never edited
- * in place while it is published -- the engine's mutation window is for that.
+ * Built by the loader, published to the audio thread as a whole. Edited in
+ * place only inside the engine's mutation window; a pad that changes under a
+ * performance is replaced (SamplerEngineBase::replacePad()).
  *
  * Three fields of the kit JSON are honoured here that the engine this replaces
  * could not honour at all, and which the firmware therefore realised by
@@ -25,6 +26,8 @@
 
 #include "crosspad/synth/DrumSynth.hpp"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace crosspad {
@@ -90,7 +93,52 @@ struct KitPad {
 
 struct SamplerKit {
     static constexpr uint8_t kPads = 16;
-    KitPad pad[kPads];
+
+    /**
+     * @brief The sixteen pads, and a spare: replace() writes the new pad
+     *        there and makes it the one in use with a single store, so a note
+     *        reads one or the other, never half of each.
+     *
+     * What was replaced is the next spare. SamplerEngineBase::replacePad()
+     * waits until no note reads it any more.
+     */
+    class Pads {
+    public:
+        Pads() { for (uint8_t p = 0; p < kPads; ++p) at_[p].store(p, std::memory_order_relaxed); }
+        Pads(const Pads& o) : Pads() { *this = o; }
+        Pads& operator=(const Pads& o)
+        {
+            if (this != &o) for (uint8_t p = 0; p < kPads; ++p) (*this)[p] = o[p];
+            return *this;
+        }
+
+        KitPad& operator[](size_t p) { return store_[at_[p].load(std::memory_order_seq_cst)]; }
+        const KitPad& operator[](size_t p) const { return store_[at_[p].load(std::memory_order_seq_cst)]; }
+
+        void replace(uint8_t p, const KitPad& next)
+        {
+            const uint8_t old = at_[p].load(std::memory_order_relaxed);
+            store_[spare_] = next;
+            at_[p].store(spare_, std::memory_order_seq_cst);
+            spare_ = old;
+        }
+
+        struct Iterator {
+            const Pads* pads;
+            uint8_t p;
+            const KitPad& operator*() const { return (*pads)[p]; }
+            Iterator& operator++() { ++p; return *this; }
+            bool operator!=(const Iterator& o) const { return p != o.p; }
+        };
+        Iterator begin() const { return {this, 0}; }
+        Iterator end() const { return {this, kPads}; }
+
+    private:
+        KitPad store_[kPads + 1];
+        std::atomic<uint8_t> at_[kPads];
+        uint8_t spare_ = kPads;
+    };
+    Pads pad;
 
     /// 0..127 to a linear gain, as the mixer's faders do.
     static float volumeToGain(int volume)

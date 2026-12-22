@@ -12,13 +12,19 @@
 #include "crosspad/app/AppEntry.hpp"
 #include <cstddef>
 
+/// How many apps the registry holds. A platform with more room, or apps
+/// installed beside the built-in ones, defines it for its whole build.
+#ifndef CROSSPAD_MAX_APPS
+#define CROSSPAD_MAX_APPS 24
+#endif
+
 namespace crosspad {
 
 /**
  * @brief Singleton registry of all known applications
  *
- * Thread-safety note: startup registration and runtime registration (e.g. Power
- * OFF) must happen from a single thread before app enumeration begins.
+ * Thread-safety note: every call that changes the registry comes from one thread,
+ * the one that enumerates it (the UI thread once there is a launcher).
  */
 class AppRegistry {
 public:
@@ -29,6 +35,12 @@ public:
 
     /// Register an application entry
     void registerApp(const AppEntry& entry);
+
+    /// Take the entry with this name out again, for a platform that installs
+    /// and removes apps while it runs: false when there is none. The order of
+    /// the others stays. Launchers built from the registry keep pointers into
+    /// it: build them again afterwards.
+    bool unregisterApp(const char* name);
 
     /// Get the raw array of registered apps
     const AppEntry* getApps() const { return apps; }
@@ -57,7 +69,7 @@ private:
      * (Power OFF) after them -- which registerApp() dropped without a word,
      * so the board simply had no way to be turned off. An AppEntry is a
      * handful of pointers; eight more cost less than that bug did. */
-    static constexpr size_t MAX_APPS = 24;
+    static constexpr size_t MAX_APPS = CROSSPAD_MAX_APPS;
     AppEntry apps[MAX_APPS];
     size_t appCount = 0;
     size_t dropped_ = 0;

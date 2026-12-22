@@ -1,0 +1,4 @@
+# As platform-idf has them, where they decide what compiles.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_COMPILER_CXX_EXCEPTIONS=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

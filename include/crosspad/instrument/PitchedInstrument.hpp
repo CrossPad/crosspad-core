@@ -18,12 +18,15 @@
  * should call; the pieces are public because a port may need to drive them
  * one at a time (an unload, say).
  *
- * mix() allocates nothing and takes no lock.
+ * mix() allocates nothing and takes no lock. A sounding voice is the render's
+ * alone: the others only move its state on (Held, Released, ...), and take its
+ * slot over once the render is not in it.
  *
  * Every block also lands in scopeTap() as a mono sum, for a waveform view.
  */
 
 #include "crosspad/audio/IAudioNode.hpp"
+#include "crosspad/audio/NoteQueue.hpp"
 #include "crosspad/audio/ScopeTap.hpp"
 #include "crosspad/dsp/AudioKernels.hpp"
 #include "crosspad/instrument/SampleBank.hpp"
@@ -204,6 +207,11 @@ public:
     void noteOff(uint8_t midiNote);
     void allNotesOff();
 
+    /// Notes go through @p q from here on, and mix() plays each at its frame
+    /// (NoteTime). Before the first of them; without one they begin with the
+    /// next block.
+    void setNoteQueue(NoteQueue* q) { queue_ = q; }   // none where CROSSPAD_NOTE_TIME is 0
+
     // ── IAudioNode ──
     const char* name() const override { return "Pitched"; }
     bool isGenerator() const override { return true; }
@@ -249,53 +257,56 @@ public:
     }
 
 private:
+    /// In the order a voice goes through them. Anyone may move one on; the
+    /// render answers at its next block.
+    enum class VoiceState : uint8_t {
+        Free,       ///< silent; the render may still be in the block that ended it
+        Claimed,    ///< being written by noteOn()
+        Held,
+        Released,   ///< over releaseMs
+        /// The cap dropped below it: as Released, but out of the count (the
+        /// next note has its place) and never picked to be stolen again.
+        Capped,
+        /// Its place went to another note: gone within kStealFadeMs, else as Capped.
+        Stolen,
+    };
+    static bool sounds(VoiceState s) { return s == VoiceState::Held || s == VoiceState::Released; }
+
     struct Voice {
         const Zone* zone = nullptr;
+        std::atomic<uint32_t> order{0};   ///< allocation sequence, for oldest-first stealing
         uint64_t phase = 0;        ///< 32.32 position inside the zone
         uint64_t inc = 0;          ///< 32.32 samples per output frame
-        uint64_t order = 0;        ///< allocation sequence, for oldest-first stealing
         float env = 0.0f;
         float attackStep = 0.0f;   ///< 0 means "no attack ramp"
         float releaseStep = 0.0f;
         float gain = 0.0f;         ///< velocity * pad volume, before the envelope
         float gainL = 0.0f;
         float gainR = 0.0f;
-        uint8_t note = 0;
+        std::atomic<uint8_t> note{0};
         uint8_t pad = 0xFF;        ///< the pad that played it; 0xFF none (a MIDI note)
-        /// Publication flag: everything above is valid once this reads true.
-        std::atomic<bool> active{false};
-        bool releasing = false;
-        /**
-         * @brief Retired: rendering its tail, and out of the running.
-         *
-         * Set on a stolen voice and on one the cap dropped below. It no longer
-         * counts towards maxVoices (the note that replaced it does), and it is
-         * never picked to be stolen again — stealing a fade would cut the very
-         * click the fade exists to avoid.
-         */
-        bool fading = false;
-
-        /**
-         * @brief Silence the voice without dropping its zone.
-         *
-         * `zone` is deliberately left alone. The RT task can be inside
-         * renderVoice() on this slot right now, holding the pointer it read
-         * when it saw `active`; nulling the field under it would fault. A
-         * cleared voice is simply never rendered again, and the next noteOn()
-         * overwrites `zone` before it republishes `active`.
-         */
-        void reset() {
-            active.store(false, std::memory_order_relaxed);
-            releasing = false;
-            fading = false;
-            env = 0.0f;
-        }
+        /// What is above belongs to noteOn() while Claimed, to the render from Held on.
+        std::atomic<VoiceState> state{VoiceState::Free};
+        VoiceState answered = VoiceState::Held;   ///< the state releaseStep is for
     };
 
+    /// Move @p v on to @p to, unless it ended or went further meanwhile.
+    static void ask(Voice& v, VoiceState to);
+    /// Slot @p i, which was in state @p was, for noteOn() to write. False while the render is in it.
+    bool claim(uint8_t i, VoiceState was);
+    /// No noteOn() is under way any more (they hold a Zone); looks as gateEnter() does.
+    bool notesLeft(uint32_t maxSpins, void (*yield)()) const;
+    /// A slot for a new note, claimed; steals one at the cap. -1: none to be had.
     int findVoiceSlot();
-    /// Retire @p v over @p ms, leaving it in its slot and out of the count.
-    void retire(Voice& v, float ms);
-    void renderVoice(Voice& v, uint32_t frames);
+    void startVoice(uint8_t midiNote, uint8_t velocity, uint8_t pad);
+    enum class NoteOp : uint8_t { On, Off, AllOff };
+    /// By the note queue; without one, or when it is full, at once.
+    void give(NoteOp op, uint8_t midiNote, uint8_t velocity, uint8_t pad);
+    void play(const NoteEvent& e);
+    void freeAll();
+    void release(uint8_t midiNote);
+    /// False once the voice has ended.
+    bool renderVoice(Voice& v, VoiceState state, uint32_t frames);
     /// mix() minus the render gate — everything the audio thread actually does.
     void renderBlock(float* out, uint32_t frames);
     /// Push the block's mono sum to the tap. @p silent zeroes it first, for
@@ -306,6 +317,10 @@ private:
     std::atomic<bool> mutating_{false};
     std::atomic<bool> gated_{false};
     std::atomic<bool> rendering_{false};
+    /// The voice slot the render is in; kMaxVoices: none. With Voice::state it
+    /// decides, both sequentially consistent, who may write a slot (claim()).
+    std::atomic<uint8_t> rendered_{kMaxVoices};
+    std::atomic<uint32_t> notesInFlight_{0};
     std::atomic<uint8_t> maxVoices_{24};
     std::atomic<uint8_t> voiceCap_{kMaxSounding};
     std::atomic<bool> overloaded_{false};
@@ -319,12 +334,14 @@ private:
     std::atomic<float> lastNoteHz_{0.0f};
 
     Voice voices_[kMaxVoices];
-    uint64_t nextOrder_ = 1;
+    std::atomic<uint32_t> nextOrder_{1};
 
     uint32_t sampleRate_ = 44100;
     uint32_t maxFrames_ = 0;
     std::vector<float> scratch_;   ///< per-voice mono render
     std::vector<float> monoSum_;   ///< block sum of every voice, for the tap
+    NoteQueue* queue() const { return kNoteTime ? queue_ : nullptr; }
+    NoteQueue* queue_ = nullptr;
     PadMeters meters_;
     ScopeTap scopeTap_;
 };

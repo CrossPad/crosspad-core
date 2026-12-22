@@ -52,6 +52,12 @@ void PadManager::waitDispatchIdle(std::unique_lock<std::mutex>& lock) {
     dispatchIdle_.wait(lock, [this] { return dispatchInFlight_ == 0; });
 }
 
+void PadManager::withPadsHeld(const std::function<void()>& change) {
+    std::unique_lock<std::mutex> lock(logicMutex_);
+    waitDispatchIdle(lock);
+    change();
+}
+
 void PadManager::init(PadLedController& ledController, PadAnimator& animator,
                        IMidiOutput& midiOutput, IEventBus& eventBus,
                        CrosspadSettings* settings, CrosspadStatus* status) {
@@ -493,9 +499,6 @@ void PadManager::setPadNote(uint8_t padIdx, uint8_t note) {
 
 uint8_t PadManager::getPadNote(uint8_t padIdx) {
     if (padIdx < 16) {
-        if (pads_ && padIdx < padCount_) {
-            return pads_[padIdx].note;
-        }
         return padNotes_[padIdx];
     }
     return 0;
@@ -538,20 +541,10 @@ void PadManager::applyDefaultOffsetToPadNotes() {
 
 uint8_t PadManager::getMidiNoteForPad(uint8_t padIdx) {
     if (padIdx >= 16) return 0;
-    if (pads_ && padIdx < padCount_) {
-        return pads_[padIdx].note;
-    }
     return padNotes_[padIdx];
 }
 
 uint8_t PadManager::getPadForMidiNote(uint8_t note) {
-    if (pads_) {
-        for (int i = 0; i < padCount_ && i < 16; i++) {
-            if (pads_[i].note == note) {
-                return pads_[i].number;
-            }
-        }
-    }
     for (int i = 0; i < 16; i++) {
         if (padNotes_[i] == note) {
             return i;

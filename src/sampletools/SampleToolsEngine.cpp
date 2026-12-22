@@ -1338,6 +1338,38 @@ struct SampleToolsEngine::Impl {
         finish(true, dir);
     }
 
+    /// WaveOverview::lo16/hi16 from each column's peaks, or, when @p line
+    /// holds the range's frames, from the line through them.
+    static void fineColumns(WaveOverview& ov, std::vector<int16_t>& lo, std::vector<int16_t>& hi,
+                            const std::vector<int16_t>& line) {
+        const size_t cols = lo.size(), n = line.size();
+        if (n) {
+            const auto at = [&](float t) {
+                const size_t k = std::min((size_t)t, n - 1), k1 = std::min(k + 1, n - 1);
+                return (int16_t)(line[k] + (float)(line[k1] - line[k]) * std::min(1.0f, t - (float)k));
+            };
+            for (size_t c = 0; c < cols; ++c) {
+                const float t0 = (float)c * (float)n / (float)cols, t1 = (float)(c + 1) * (float)n / (float)cols;
+                const int16_t v0 = at(t0), v1 = at(t1);
+                lo[c] = std::min(v0, v1);
+                hi[c] = std::max(v0, v1);
+                for (size_t k = (size_t)t0 + 1; k < n && (float)k <= t1; ++k) {
+                    lo[c] = std::min(lo[c], line[k]);
+                    hi[c] = std::max(hi[c], line[k]);
+                }
+            }
+        }
+        for (size_t c = 0; c < cols; ++c) {
+            if (lo[c] > hi[c]) lo[c] = hi[c] = 0;   // nothing was read for it
+        }
+        ov.lo16 = lo;
+        ov.hi16 = hi;
+        for (size_t c = 1; c < cols; ++c) {
+            if (lo[c] > hi[c - 1]) ov.lo16[c] = hi[c - 1];
+            if (hi[c] < lo[c - 1]) ov.hi16[c] = lo[c - 1];
+        }
+    }
+
     void doOverview() {
         std::string file;
         uint32_t a, b;
@@ -1359,6 +1391,10 @@ struct SampleToolsEngine::Impl {
         ov.end = b;
         ov.hop = kEnvHop;
         std::vector<int16_t> lo(cols, INT16_MAX), hi(cols, INT16_MIN);
+        const bool fine = p.fineOverview();
+        std::vector<int16_t> line;   // the frames themselves, when the columns outnumber them
+        const bool sparse = fine && len < 2u * cols;
+        if (sparse) line.reserve(len);
         const size_t hops = (len + kEnvHop - 1) / kEnvHop;
         ov.envelope.assign(hops, 0);
         float acc = 0.0f;
@@ -1373,6 +1409,7 @@ struct SampleToolsEngine::Impl {
                 const uint32_t c = (uint32_t)((uint64_t)rel * cols / len);
                 if (m < lo[c]) lo[c] = (int16_t)m;
                 if (m > hi[c]) hi[c] = (int16_t)m;
+                if (sparse) line.push_back((int16_t)m);
                 const float v = (float)m * (1.0f / 32768.0f);
                 acc += v * v;
                 if (++accN == kEnvHop) {
@@ -1393,6 +1430,7 @@ struct SampleToolsEngine::Impl {
             ov.lo[c] = lo[c] == INT16_MAX ? 0 : (int8_t)(lo[c] / kPeakScale);
             ov.hi[c] = hi[c] == INT16_MIN ? 0 : (int8_t)(hi[c] / kPeakScale);
         }
+        if (fine) fineColumns(ov, lo, hi, line);
         {
             std::lock_guard<std::mutex> l(resultMutex_);
             overview_ = std::move(ov);
