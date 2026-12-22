@@ -291,12 +291,41 @@ int PitchedInstrument::findVoiceSlot() {
     return -1;
 }
 
+void PitchedInstrument::give(NoteOp op, uint8_t midiNote, uint8_t velocity, uint8_t pad) {
+    NoteEvent e;
+    e.op = static_cast<uint8_t>(op);
+    e.note = midiNote;
+    e.velocity = velocity;
+    e.pad = pad;
+    if (queue_) {
+        e.at = NoteTime::frame();
+        if (queue_->push(e, midiNote)) return;
+    }
+    play(e);
+}
+
 void PitchedInstrument::noteOn(uint8_t midiNote, uint8_t velocity, uint8_t pad) {
+    give(NoteOp::On, midiNote, velocity, pad);
+}
+
+void PitchedInstrument::noteOff(uint8_t midiNote) { give(NoteOp::Off, midiNote, 0, 0); }
+
+void PitchedInstrument::allNotesOff() {
+    freeAll();
+    if (queue_) give(NoteOp::AllOff, 0, 0, 0);   // and what is still on its way
+}
+
+void PitchedInstrument::play(const NoteEvent& e) {
+    if (e.op == static_cast<uint8_t>(NoteOp::AllOff)) return freeAll();
+    if (e.op == static_cast<uint8_t>(NoteOp::Off)) {
+        if (!mutating_.load(std::memory_order_seq_cst)) release(e.note);
+        return;
+    }
     // Counted before the flag is read, both sequentially consistent: a loader
     // that raised the flag and then finds no note in flight knows none is
     // about to put a zone of the bank it replaces among the voices.
     notesInFlight_.fetch_add(1, std::memory_order_seq_cst);
-    if (!mutating_.load(std::memory_order_seq_cst)) startVoice(midiNote, velocity, pad);
+    if (!mutating_.load(std::memory_order_seq_cst)) startVoice(e.note, e.velocity, e.pad);
     notesInFlight_.fetch_sub(1, std::memory_order_seq_cst);
 }
 
@@ -366,11 +395,7 @@ void PitchedInstrument::release(uint8_t midiNote) {
     }
 }
 
-void PitchedInstrument::noteOff(uint8_t midiNote) {
-    if (!mutating_.load(std::memory_order_seq_cst)) release(midiNote);
-}
-
-void PitchedInstrument::allNotesOff() {
+void PitchedInstrument::freeAll() {
     for (uint8_t i = 0; i < kMaxVoices; ++i) {
         VoiceState s = voices_[i].state.load(std::memory_order_relaxed);
         while (s >= VoiceState::Held
@@ -488,14 +513,18 @@ void PitchedInstrument::mix(float* out, uint32_t frames) {
     // honest about every path through mix(), not just the one that renders.
     rendering_.store(true, std::memory_order_seq_cst);
     lastSilent_ = true;
-    if (gated_.load(std::memory_order_seq_cst)) {
-        rendering_.store(false, std::memory_order_seq_cst);
+    const bool gated = gated_.load(std::memory_order_seq_cst);
+    auto part = [&](uint32_t from, uint32_t n) {
         // A gated block still happened, and it was silent. Say so, or the view
         // would hold the last waveform for the whole kit swap.
-        publishScope(frames, true);
-        return;
+        if (gated) publishScope(n, true);
+        else renderBlock(out + static_cast<size_t>(from) * 2, n);   // publishes its own mono sum
+    };
+    if (queue_) {
+        queue_->render(RenderClock::main().blockAt(), frames, part, [this](const NoteEvent& e) { play(e); });
+    } else {
+        part(0, frames);
     }
-    renderBlock(out, frames);   // publishes its own mono sum
     rendering_.store(false, std::memory_order_seq_cst);
 }
 

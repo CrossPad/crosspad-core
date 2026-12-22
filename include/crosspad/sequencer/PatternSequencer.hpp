@@ -541,7 +541,7 @@ private:
     /// How far before beat one a count-in hit may be and still land on it:
     /// half a grid step, which is where it would have rounded anyway.
     uint32_t downbeatGrace() const;
-    void     drainInput(uint32_t loop);
+    void     drainInput(uint32_t loop, uint32_t head);
     /// Push a hit or a release into the input ring; wait-free.
     void     stamp(uint8_t pad, uint8_t velocity, uint8_t perf = 0);
     /// A release: the open note on @p h's pad gets its length.
@@ -553,7 +553,7 @@ private:
     void     fireWindow(uint32_t from, uint32_t to, uint8_t route);
     /// The song map's turn: @p samples more of the song, fired through it.
     void     fireSong(uint32_t samples, uint32_t loop);
-    void     fireSongRun(uint32_t samples, uint32_t loop);
+    void     fireSongRun(uint32_t samples, uint32_t loop, uint32_t rest);
     /// Strike @p pad as a note recorded at @p len samples is struck: let go
     /// first if a note still holds it, then held for what is left of @p len
     /// after the @p gone samples of this poll it sounds in, or a hit.
@@ -588,11 +588,11 @@ private:
     /// -- collected and played once the lock is let go. The sink runs pad
     /// logic that can wait on the sample player; holding the lock through it
     /// held every UI read of the pattern for as long.
-    void     emit(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf = 0);
+    void     emit(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf = 0, uint32_t ago = 0);
     /// Play one collected press through whichever sink is set.
     void     sinkPress(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf);
     bool     hasSink() const { return sink_ || performedSink_ || routedSink_; }
-    void     addEvent(uint8_t seq, uint32_t pos, uint8_t pad, uint8_t vel, uint8_t perf);
+    void     addEvent(uint8_t seq, uint32_t pos, uint8_t pad, uint8_t vel, uint8_t perf, bool fresh = true);
     /// Drop every event of @p pad from @p seq.
     void     erasePad(uint8_t seq, uint8_t pad);
     /// setSceneBars() without taking the lock, for callers that hold it.
@@ -669,7 +669,7 @@ private:
     int64_t  repNextUs_[16] = {}; ///< stopped: when it plays again
     bool     repErase_[16] = {};  ///< its press came with ERASE held: an erase, not a roll
     mutable std::recursive_mutex editMutex_;
-    struct Press { uint8_t pad; uint8_t vel; bool on; uint8_t perf; uint8_t route; };
+    struct Press { uint8_t pad; uint8_t vel; bool on; uint8_t perf; uint8_t route; uint16_t ago; };
     /// A poll fires at most a whole scene, releases each of those notes, and
     /// every pad held from before it.
     static constexpr uint16_t kMaxPresses = 2 * kMaxEvents + 32;
@@ -694,6 +694,7 @@ private:
     uint32_t laterLeft_ = 0;
     bool     mapOn_ = false;
     std::atomic<uint32_t> mapPos_{0};
+    uint32_t mapFrom_ = 0;               ///< where the song was started
     uint32_t mapWrapFrom_ = 0;
     uint32_t mapWrapTo_ = 0;
     std::atomic<uint8_t> mapMuted_{0};   ///< a bit a route
@@ -714,7 +715,9 @@ private:
     std::atomic<uint16_t> takeLap_{0};
 
     SequencerController* controller_ = nullptr;
-    uint32_t lastPos_ = 0;
+    uint32_t lastPos_ = 0;      ///< the clock's own (leadPosition()), as all the poll goes by
+    uint32_t headAt_ = 0;       ///< frame of the render lastPos_ is heard at (NoteTime)
+    uint32_t after_ = 0;        ///< samples of the poll's window after the stretch being struck
     uint32_t preBeatPos_ = 0;   // where the loop starts once a count-in hands over
     /// Pads fired on the previous poll, released at the start of the next one.
     /// One poll of gate -- shorter than any human tap, long enough that the

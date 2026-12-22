@@ -2,11 +2,14 @@
 #pragma once
 
 #include "crosspad/audio/IAudioNode.hpp"
+#include "crosspad/audio/NoteTime.hpp"
 #include "crosspad/sequencer/SequencerTypes.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 namespace crosspad {
@@ -17,6 +20,11 @@ namespace crosspad {
 /// a player hears and the grid a recording is quantised to are then the same
 /// number of samples, so they cannot drift apart. A timer-driven click is a few
 /// milliseconds late at random, which is exactly the error a musician hears.
+///
+/// With a lead (setLead()) the clock runs that far ahead of what is heard: the
+/// sequencer reads leadPosition() and names the frame each note sounds at
+/// (NoteTime), and they are on the click to the sample. Everything else reads
+/// what is heard. Without one the two are the same.
 ///
 /// RT-safe by construction -- no allocation, no locks, parameters through
 /// atomics -- because mix() runs on the audio thread.
@@ -85,6 +93,15 @@ public:
     // start: a call that wrote the position itself would be overwritten by a
     // block already in flight, which stores its own position when it ends.
 
+    /// How far ahead of the heard position the clock runs, from the next start
+    /// or move on. Not on the audio thread.
+    void setLead(uint32_t frames) {
+        frames = std::min(frames, kMaxLead);
+        std::lock_guard<std::mutex> lock(cmdMutex_);
+        if (frames && !past_) past_ = std::make_unique<Span[]>(kSpans);
+        leadAsked_.store(frames, std::memory_order_release);
+    }
+
     void start() { startAt(0); }
     /// Start already @p pos samples into the loop: for a transport that is
     /// not the loop's own, such as a song timeline the pattern is laid on.
@@ -108,7 +125,7 @@ public:
         running_.store(true, std::memory_order_release);
     }
     /// True once, from the task that polls the sequencer, after a count-in
-    /// has handed over; tells the transport hook then, so MIDI Start goes out
+    /// has handed over (the lead's); tells the transport hook then, so MIDI Start goes out
     /// with beat one and never from the audio thread.
     bool takeCountInEnded() {
         if (!countInEnded_.exchange(false, std::memory_order_acq_rel)) return false;
@@ -140,6 +157,10 @@ public:
     /// Samples of count-in still to play, 0 when not counting in: how far
     /// before beat one a hit made now is.
     uint32_t countInSamplesLeft() const { return running() ? countInSamples() : 0; }
+    /// ... of the lead: what the sequencer goes by.
+    bool leadCountingIn() const {
+        return running() && (pending() ? cmdCountIn_ : leadCountIn_).load(std::memory_order_relaxed) > 0;
+    }
     /// Beats still to count, 0 once the loop is running: 4, 3, 2, 1.
     uint8_t countInBeatsLeft() const {
         if (!running()) return 0;
@@ -163,6 +184,44 @@ public:
                                 : posSamples_.load(std::memory_order_relaxed),
                       loopSamples());
     }
+    /// The position the clock itself is at, and in @p heardAt the frame of the
+    /// render it will be heard at.
+    uint32_t leadPosition(uint32_t& heardAt) const {
+        if (pending()) {
+            heardAt = RenderClock::main().blockAt() + leadAsked_.load(std::memory_order_relaxed);
+            return inLoop(cmdPos_.load(std::memory_order_relaxed), loopSamples());
+        }
+        uint32_t pos;
+        whole([&] {
+            pos = leadPos_.load(std::memory_order_relaxed);
+            heardAt = leadHeardAt_.load(std::memory_order_relaxed);
+        });
+        return inLoop(pos, loopSamples());
+    }
+    uint32_t leadPosition() const { uint32_t at; return leadPosition(at); }
+    /// The lead in force.
+    uint32_t lead() const { return lead_.load(std::memory_order_relaxed); }
+
+    /// Where the note this thread is dealing with falls (NoteTime): with a
+    /// render that keeps time to the sample, else to the block.
+    struct Stamp { uint32_t early, pos, elapsed; };
+    Stamp stamp() const {
+        Stamp s;
+        uint32_t at;
+        whole([&] {
+            s = {countInSamplesLeft(), positionSamples(), elapsedSamples()};
+            at = posAt_.load(std::memory_order_relaxed);
+        });
+        if (!running() || waits_.load(std::memory_order_relaxed) || !RenderClock::main().runs()) return s;
+        const int32_t on = static_cast<int32_t>(NoteTime::frame() - at);
+        if (on <= 0 || on > static_cast<int32_t>(sampleRate_)) return s;
+        const uint32_t in = std::min<uint32_t>(on, s.early);
+        s.early -= in;
+        s.pos = inLoop(s.pos + (on - in), loopSamples());
+        s.elapsed += on;
+        return s;
+    }
+
     /// Samples rendered while running, count-in included. Never wraps at the
     /// loop and never resets on a start: only a difference of two readings
     /// means anything -- how long a pad was held, however many loops that took.
@@ -177,11 +236,13 @@ public:
     /// counting in, the frames left of it: beat one follows the count-in.
     /// What a launch quantised to the bar waits for (SamplerEngine::setBarClock).
     uint32_t framesToBar() const {
-        if (countingIn()) return countInSamples();
-        const uint32_t bar = samplesPerBeat_ * beatsPerBar();
-        if (!bar) return 0;
-        return (bar - positionSamples() % bar) % bar;
+        const uint32_t waits = waits_.load(std::memory_order_relaxed);
+        if (countingIn()) return waits + countInSamples();
+        const uint32_t bar = barSamples();
+        if (!bar) return waits;
+        return waits + (bar - positionSamples() % bar) % bar;
     }
+    uint32_t barSamples() const { return samplesPerBeat_ * beatsPerBar(); }
     uint8_t currentBeat() const {
         const uint32_t spb = samplesPerBeat_ ? samplesPerBeat_ : 1;
         return (uint8_t)((positionSamples() / spb) % beatsPerBar());
@@ -194,21 +255,79 @@ public:
 
     void mix(float* out, uint32_t frames) override {
         if (!running_.load(std::memory_order_acquire)) return;
-        const uint32_t spb  = samplesPerBeat_ ? samplesPerBeat_ : 1;
-        const uint32_t loop = loopSamples() ? loopSamples() : spb;
-        uint32_t pos = posSamples_.load(std::memory_order_relaxed);
-        uint32_t cin = countInLeft_.load(std::memory_order_relaxed);
-        takeCommand(pos, cin);
+        Span now;
+        now.pos = leadPos_.load(std::memory_order_relaxed);
+        now.cin = leadCountIn_.load(std::memory_order_relaxed);
+        takeCommand(now.pos, now.cin, frames);
+        now.spb      = samplesPerBeat_ ? samplesPerBeat_ : 1;
+        now.loop     = loopSamples() ? loopSamples() : now.spb;
+        now.bpb      = beatsPerBar();
+        now.cinTotal = countInTotal_;
         /* The loop got shorter since the last block (or since the position
          * was posted): on from the same beat of what is left, which is what
          * positionSamples() has been answering in the meantime. */
-        pos = inLoop(pos, loop);
-        const uint32_t cinTotal = countInTotal_.load(std::memory_order_relaxed);
+        now.pos = inLoop(now.pos, now.loop);
+        const uint32_t blockAt = RenderClock::main().blockAt();
+        const uint32_t lead = lead_.load(std::memory_order_relaxed);
+        advance(now, frames, blockAt + lead + frames);
+
+        if (lead) {
+            /* Heard is what the clock was at that many blocks ago. */
+            past_[spanAt_ % kSpans] = now;
+            const uint32_t back = lead / frames;
+            const uint32_t have = spanAt_++ - spanFrom_;
+            if (have < back) {
+                waits_.store((back - have - 1) * frames, std::memory_order_relaxed);
+                return;
+            }
+            now = past_[(spanAt_ - 1 - back) % kSpans];
+        }
+        play(now, out, frames, blockAt + frames);
+    }
+
+private:
+    /// Where the clock stands at the start of a block, and what it counts by.
+    struct Span { uint32_t pos, cin, cinTotal, spb, loop; uint8_t bpb; };
+    static constexpr uint32_t kMaxLead = 8192;
+    static constexpr uint32_t kSpans   = 257;      ///< kMaxLead in blocks of 32, and this one
+
+    /// Render: what belongs together, written so that whole() reads it so.
+    template <class Write>
+    void together(Write write) {
+        version_.fetch_add(1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        write();
+        version_.fetch_add(1, std::memory_order_release);
+    }
+    template <class Read>
+    void whole(Read read) const {
+        for (;;) {
+            const uint32_t v = version_.load(std::memory_order_acquire);
+            read();
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (!(v & 1u) && v == version_.load(std::memory_order_relaxed)) return;
+        }
+    }
+
+    /// The lead's own step over the block.
+    void advance(const Span& from, uint32_t frames, uint32_t heardAt) {
+        const uint32_t counted = std::min(from.cin, frames);
+        const uint32_t pos = (from.pos + (frames - counted)) % from.loop;
+        together([&] {
+            leadPos_.store(pos, std::memory_order_relaxed);
+            leadHeardAt_.store(heardAt, std::memory_order_relaxed);
+        });
+        leadCountIn_.store(from.cin - counted, std::memory_order_relaxed);
+        if (from.cin && from.cin == counted) countInEnded_.store(true, std::memory_order_release);
+    }
+
+    void play(const Span& from, float* out, uint32_t frames, uint32_t endsAt) {
+        const uint32_t spb = from.spb, loop = from.loop, cinTotal = from.cinTotal;
+        uint32_t pos = from.pos, cin = from.cin;
         const bool aud = audible_.load(std::memory_order_relaxed);
         const float lvl = level_.load(std::memory_order_relaxed);
         const uint32_t div = division_.load(std::memory_order_relaxed);
         const ClickSound snd = sound();
-        const bool wasCounting = cin > 0;
 
         for (uint32_t i = 0; i < frames; ++i) {
             /* Counting in, the pre-roll has its own position and the loop's
@@ -222,7 +341,7 @@ public:
                 clickLeft_ = clickSamples_;
                 /* Bar one is a fifth up, which is what makes a count-in
                  * countable without watching the screen. */
-                const bool downbeat = ((at / spb) % beatsPerBar()) == 0;
+                const bool downbeat = ((at / spb) % from.bpb) == 0;
                 step_ = pitch(snd, downbeat) * 6.2831853f / (float)sampleRate_;
                 phase_ = 0.0f;
                 gain_ = (snd == ClickSound::Hat && !downbeat) ? kHatBeatGain : 1.0f;
@@ -264,13 +383,14 @@ public:
             if (counting) --cin;
             else if (++pos >= loop) pos = 0;
         }
-        countInLeft_.store(cin, std::memory_order_relaxed);
-        posSamples_.store(pos, std::memory_order_relaxed);
-        elapsed_.store(elapsed_.load(std::memory_order_relaxed) + frames, std::memory_order_relaxed);
-        if (wasCounting && !cin) countInEnded_.store(true, std::memory_order_release);
+        together([&] {
+            countInLeft_.store(cin, std::memory_order_relaxed);
+            posSamples_.store(pos, std::memory_order_relaxed);
+            posAt_.store(endsAt, std::memory_order_relaxed);
+            elapsed_.store(elapsed_.load(std::memory_order_relaxed) + frames, std::memory_order_relaxed);
+        });
     }
 
-private:
     /* A seqlock: writers serialise on cmdMutex_ (never taken by mix()) and
      * leave cmdSeq_ odd while the fields are half written; mix() takes a
      * command only from an even, unchanged sequence number. */
@@ -293,7 +413,7 @@ private:
         return pending() ? cmdCountIn_.load(std::memory_order_relaxed)
                          : countInLeft_.load(std::memory_order_relaxed);
     }
-    void takeCommand(uint32_t& pos, uint32_t& cin) {
+    void takeCommand(uint32_t& pos, uint32_t& cin, uint32_t frames) {
         const uint32_t seq = cmdSeq_.load(std::memory_order_acquire);
         if ((seq & 1u) || seq == appliedSeq_.load(std::memory_order_relaxed)) return;
         const uint32_t p = cmdPos_.load(std::memory_order_relaxed);
@@ -302,11 +422,18 @@ private:
         if (cmdSeq_.load(std::memory_order_relaxed) != seq) return;   // rewritten meanwhile: next block
         pos = p;
         cin = c;
-        countInTotal_.store(c, std::memory_order_relaxed);
+        countInTotal_ = c;
+        /* Whole blocks, as many as the ring of them holds. */
+        const uint32_t blocks = std::min((leadAsked_.load(std::memory_order_acquire) + frames - 1) / frames, kSpans - 1);
+        lead_.store(blocks * frames, std::memory_order_relaxed);
+        waits_.store(blocks * frames, std::memory_order_relaxed);
+        spanFrom_ = spanAt_;
         /* Before the command reads as applied: until this block ends, readers
          * would otherwise see the position from before the move. */
         posSamples_.store(p, std::memory_order_relaxed);
         countInLeft_.store(c, std::memory_order_relaxed);
+        leadPos_.store(p, std::memory_order_relaxed);
+        leadCountIn_.store(c, std::memory_order_relaxed);
         clickLeft_ = 0;
         phase_ = 0.0f;
         appliedSeq_.store(seq, std::memory_order_release);
@@ -348,7 +475,13 @@ private:
     std::atomic<uint32_t> posSamples_{0};
     std::atomic<uint32_t> elapsed_{0};
     std::atomic<uint32_t> countInLeft_{0};    // pre-roll samples still to play
-    std::atomic<uint32_t> countInTotal_{0};
+    std::atomic<uint32_t> posAt_{0};          // the render's frame the position is for
+    std::atomic<uint32_t> waits_{0};          // samples until what is heard starts to move
+    uint32_t              countInTotal_ = 0;
+    std::atomic<uint32_t> leadAsked_{0}, lead_{0};
+    std::atomic<uint32_t> version_{0}, leadPos_{0}, leadHeardAt_{0}, leadCountIn_{0};
+    std::unique_ptr<Span[]> past_;            // the lead's last blocks, a ring
+    uint32_t              spanAt_ = 0, spanFrom_ = 0;
     std::atomic<bool>     countInEnded_{false};
     std::mutex            cmdMutex_;
     std::atomic<uint32_t> cmdSeq_{0};

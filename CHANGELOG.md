@@ -6,6 +6,24 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.64.0 — 2026-12-22
+
+### Added
+
+- `NoteTime`, `RenderClock` and `NoteQueue` (`crosspad/audio/`): a note begins
+  at its own frame of the render instead of with the next block. A platform
+  whose device pulls the engine reports each pass to `RenderClock::main()`; an
+  engine takes its notes through a `NoteQueue`, which splits the block at each.
+  `PitchedInstrument::setNoteQueue()` does it for the pitched engine.
+- `MetronomeNode::setLead()`: the clock runs ahead of what is heard, so the
+  pattern names the frame of every hit beforehand and each is on the click to
+  the sample. `leadPosition()`, `stamp()` and `barSamples()` with it; everything
+  else about the position is still what is heard.
+- `PatternSequencer` stamps a played pad with its frame, not with the block.
+
+A platform that sets none of these (no lead, no queue, no render clock) plays
+as before.
+
 ## 2.63.0 — 2026-12-22
 
 ### Added

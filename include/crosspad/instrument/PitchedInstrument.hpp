@@ -26,6 +26,7 @@
  */
 
 #include "crosspad/audio/IAudioNode.hpp"
+#include "crosspad/audio/NoteQueue.hpp"
 #include "crosspad/audio/ScopeTap.hpp"
 #include "crosspad/dsp/AudioKernels.hpp"
 #include "crosspad/instrument/SampleBank.hpp"
@@ -206,6 +207,11 @@ public:
     void noteOff(uint8_t midiNote);
     void allNotesOff();
 
+    /// Notes go through @p q from here on, and mix() plays each at its frame
+    /// (NoteTime). Before the first of them; without one they begin with the
+    /// next block.
+    void setNoteQueue(NoteQueue* q) { queue_ = q; }
+
     // ── IAudioNode ──
     const char* name() const override { return "Pitched"; }
     bool isGenerator() const override { return true; }
@@ -293,6 +299,11 @@ private:
     /// A slot for a new note, claimed; steals one at the cap. -1: none to be had.
     int findVoiceSlot();
     void startVoice(uint8_t midiNote, uint8_t velocity, uint8_t pad);
+    enum class NoteOp : uint8_t { On, Off, AllOff };
+    /// By the note queue; without one, or when it is full, at once.
+    void give(NoteOp op, uint8_t midiNote, uint8_t velocity, uint8_t pad);
+    void play(const NoteEvent& e);
+    void freeAll();
     void release(uint8_t midiNote);
     /// False once the voice has ended.
     bool renderVoice(Voice& v, VoiceState state, uint32_t frames);
@@ -329,6 +340,7 @@ private:
     uint32_t maxFrames_ = 0;
     std::vector<float> scratch_;   ///< per-voice mono render
     std::vector<float> monoSum_;   ///< block sum of every voice, for the tap
+    NoteQueue* queue_ = nullptr;
     PadMeters meters_;
     ScopeTap scopeTap_;
 };
