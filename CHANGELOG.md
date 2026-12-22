@@ -21,8 +21,8 @@ are described in their `chore: X.Y.Z` commits.
 - `crosspad/audio/AsyncResampler.hpp`: a stereo ring between two clocks. The
   reader converts the rate (polyphase windowed sinc) and steers the ring's fill
   level, so two devices that disagree by some ppm neither run dry nor over.
-  `write()`/`read()` are lock-free and allocate nothing. Header only; nothing
-  in the library uses it yet.
+  `write()`/`read()` are lock-free and allocate nothing; silence costs next to
+  nothing. Header only; nothing in the library uses it yet.
 - `ISampleToolsPlatform::fineOverview()` and `WaveOverview::lo16` / `hi16`: an
   overview's columns in 16 bits, asked for by a platform whose display is finer
   than the board's. False by default; the 8-bit columns stay as they were.
