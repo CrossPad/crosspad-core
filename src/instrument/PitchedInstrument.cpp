@@ -297,9 +297,9 @@ void PitchedInstrument::give(NoteOp op, uint8_t midiNote, uint8_t velocity, uint
     e.note = midiNote;
     e.velocity = velocity;
     e.pad = pad;
-    if (queue_) {
+    if (NoteQueue* q = queue()) {
         e.at = NoteTime::frame();
-        if (queue_->push(e, midiNote)) return;
+        if (q->push(e, midiNote)) return;
     }
     play(e);
 }
@@ -312,7 +312,7 @@ void PitchedInstrument::noteOff(uint8_t midiNote) { give(NoteOp::Off, midiNote, 
 
 void PitchedInstrument::allNotesOff() {
     freeAll();
-    if (queue_) give(NoteOp::AllOff, 0, 0, 0);   // and what is still on its way
+    if (queue()) give(NoteOp::AllOff, 0, 0, 0);   // and what is still on its way
 }
 
 void PitchedInstrument::play(const NoteEvent& e) {
@@ -520,8 +520,8 @@ void PitchedInstrument::mix(float* out, uint32_t frames) {
         if (gated) publishScope(n, true);
         else renderBlock(out + static_cast<size_t>(from) * 2, n);   // publishes its own mono sum
     };
-    if (queue_) {
-        queue_->render(RenderClock::main().blockAt(), frames, part, [this](const NoteEvent& e) { play(e); });
+    if (NoteQueue* q = queue()) {
+        q->render(RenderClock::main().blockAt(), frames, part, [this](const NoteEvent& e) { play(e); });
     } else {
         part(0, frames);
     }

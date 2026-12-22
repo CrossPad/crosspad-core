@@ -210,7 +210,7 @@ public:
     /// Notes go through @p q from here on, and mix() plays each at its frame
     /// (NoteTime). Before the first of them; without one they begin with the
     /// next block.
-    void setNoteQueue(NoteQueue* q) { queue_ = q; }
+    void setNoteQueue(NoteQueue* q) { queue_ = q; }   // none where CROSSPAD_NOTE_TIME is 0
 
     // ── IAudioNode ──
     const char* name() const override { return "Pitched"; }
@@ -340,6 +340,7 @@ private:
     uint32_t maxFrames_ = 0;
     std::vector<float> scratch_;   ///< per-voice mono render
     std::vector<float> monoSum_;   ///< block sum of every voice, for the tap
+    NoteQueue* queue() const { return kNoteTime ? queue_ : nullptr; }
     NoteQueue* queue_ = nullptr;
     PadMeters meters_;
     ScopeTap scopeTap_;

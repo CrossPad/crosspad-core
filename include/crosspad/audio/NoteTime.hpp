@@ -21,7 +21,19 @@
 #include <cmath>
 #include <cstdint>
 
+/* The board renders 64 frames at a time and its image has no room to spare:
+ * there a note begins with the next block, and nothing below is compiled in. */
+#ifndef CROSSPAD_NOTE_TIME
+#if defined(ESP_PLATFORM)
+#define CROSSPAD_NOTE_TIME 0
+#else
+#define CROSSPAD_NOTE_TIME 1
+#endif
+#endif
+
 namespace crosspad {
+
+inline constexpr bool kNoteTime = CROSSPAD_NOTE_TIME != 0;
 
 class RenderClock {
 public:
@@ -79,7 +91,7 @@ public:
     // ── Any thread ────────────────────────────────────────────────────────
 
     /// Somebody renders by this clock.
-    bool runs() const { return ratePub_.load(std::memory_order_acquire) != 0; }
+    bool runs() const { return kNoteTime && ratePub_.load(std::memory_order_acquire) != 0; }
 
     /// First frame of the block being rendered, or of the next one.
     uint32_t blockAt() const { return blockAt_.load(std::memory_order_acquire); }
@@ -126,6 +138,7 @@ class NoteTime {
 public:
     /// As given by who plays it, else where a note made now sounds.
     static uint32_t frame() {
+        if (!kNoteTime) return 0;
         return t_given ? t_at : RenderClock::main().liveAt(RenderClock::nowNs());
     }
     /// True when the player named the frame.
@@ -134,13 +147,17 @@ public:
     /// While it lives, the notes played on this thread sound at @p frame.
     class At {
     public:
-        explicit At(uint32_t frame) : was_(t_at), wasGiven_(t_given) { t_at = frame; t_given = true; }
-        ~At() { t_at = was_; t_given = wasGiven_; }
+        explicit At(uint32_t frame) {
+            if (!kNoteTime) return;
+            was_ = t_at; wasGiven_ = t_given;
+            t_at = frame; t_given = true;
+        }
+        ~At() { if (kNoteTime) { t_at = was_; t_given = wasGiven_; } }
         At(const At&) = delete;
         At& operator=(const At&) = delete;
     private:
-        uint32_t was_;
-        bool     wasGiven_;
+        uint32_t was_ = 0;
+        bool     wasGiven_ = false;
     };
 
 private:

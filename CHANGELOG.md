@@ -22,7 +22,8 @@ are described in their `chore: X.Y.Z` commits.
 - `PatternSequencer` stamps a played pad with its frame, not with the block.
 
 A platform that sets none of these (no lead, no queue, no render clock) plays
-as before.
+as before. `CROSSPAD_NOTE_TIME` leaves the code out where nothing sets them: 0
+on ESP-IDF, 1 elsewhere, and a build may define it.
 
 ## 2.63.0 — 2026-12-22
 

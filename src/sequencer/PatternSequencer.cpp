@@ -378,7 +378,7 @@ void PatternSequencer::eraseWindow(uint32_t from, uint32_t to)
 void PatternSequencer::emit(uint8_t route, uint8_t pad, uint8_t vel, bool on, uint8_t perf, uint32_t ago)
 {
     if (presses_) {
-        if (pressCount_ < kMaxPresses) presses_[pressCount_++] = { pad, vel, on, perf, route, (uint16_t)std::min(ago, 65535u) };
+        if (pressCount_ < kMaxPresses) presses_[pressCount_++] = { pad, vel, on, perf, route, (uint16_t)std::min<uint32_t>(ago, 0xFFFF) };
     } else {
         sinkPress(route, pad, vel, on, perf);
     }

@@ -96,6 +96,7 @@ public:
     /// How far ahead of the heard position the clock runs, from the next start
     /// or move on. Not on the audio thread.
     void setLead(uint32_t frames) {
+        if (!kNoteTime) return;
         frames = std::min(frames, kMaxLead);
         std::lock_guard<std::mutex> lock(cmdMutex_);
         if (frames && !past_) past_ = std::make_unique<Span[]>(kSpans);
@@ -188,7 +189,7 @@ public:
     /// render it will be heard at.
     uint32_t leadPosition(uint32_t& heardAt) const {
         if (pending()) {
-            heardAt = RenderClock::main().blockAt() + leadAsked_.load(std::memory_order_relaxed);
+            heardAt = !kNoteTime ? 0 : RenderClock::main().blockAt() + leadAsked_.load(std::memory_order_relaxed);
             return inLoop(cmdPos_.load(std::memory_order_relaxed), loopSamples());
         }
         uint32_t pos;
@@ -200,12 +201,13 @@ public:
     }
     uint32_t leadPosition() const { uint32_t at; return leadPosition(at); }
     /// The lead in force.
-    uint32_t lead() const { return lead_.load(std::memory_order_relaxed); }
+    uint32_t lead() const { return kNoteTime ? lead_.load(std::memory_order_relaxed) : 0; }
 
     /// Where the note this thread is dealing with falls (NoteTime): with a
     /// render that keeps time to the sample, else to the block.
     struct Stamp { uint32_t early, pos, elapsed; };
     Stamp stamp() const {
+        if (!kNoteTime) return {countInSamplesLeft(), positionSamples(), elapsedSamples()};
         Stamp s;
         uint32_t at;
         whole([&] {
@@ -267,8 +269,8 @@ public:
          * was posted): on from the same beat of what is left, which is what
          * positionSamples() has been answering in the meantime. */
         now.pos = inLoop(now.pos, now.loop);
-        const uint32_t blockAt = RenderClock::main().blockAt();
-        const uint32_t lead = lead_.load(std::memory_order_relaxed);
+        const uint32_t blockAt = kNoteTime ? RenderClock::main().blockAt() : 0;
+        const uint32_t lead = this->lead();
         advance(now, frames, blockAt + lead + frames);
 
         if (lead) {
@@ -294,6 +296,7 @@ private:
     /// Render: what belongs together, written so that whole() reads it so.
     template <class Write>
     void together(Write write) {
+        if (!kNoteTime) return write();
         version_.fetch_add(1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         write();
@@ -301,6 +304,7 @@ private:
     }
     template <class Read>
     void whole(Read read) const {
+        if (!kNoteTime) return read();
         for (;;) {
             const uint32_t v = version_.load(std::memory_order_acquire);
             read();
@@ -424,7 +428,7 @@ private:
         cin = c;
         countInTotal_ = c;
         /* Whole blocks, as many as the ring of them holds. */
-        const uint32_t blocks = std::min((leadAsked_.load(std::memory_order_acquire) + frames - 1) / frames, kSpans - 1);
+        const uint32_t blocks = !kNoteTime ? 0 : std::min((leadAsked_.load(std::memory_order_acquire) + frames - 1) / frames, kSpans - 1);
         lead_.store(blocks * frames, std::memory_order_relaxed);
         waits_.store(blocks * frames, std::memory_order_relaxed);
         spanFrom_ = spanAt_;
