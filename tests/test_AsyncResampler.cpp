@@ -286,3 +286,39 @@ TEST_CASE("AsyncResampler: a reader that pulls in bursts", "[audio][resampler]")
     r.burst = 8;
     check(r, -70);
 }
+
+TEST_CASE("AsyncResampler: silence is not filtered, and nothing else is missed", "[audio][resampler]") {
+    // Two rings, the same bursts; one has a sample far below hearing where the
+    // other has zeros, so it filters all the time.
+    AsyncResampler skips, filters;
+    skips.configure({44100, 48000, 128, 256, false});
+    filters.configure({44100, 48000, 128, 256, false});
+    std::vector<float> a(256), b(256), outA(512), outB(512);
+    float worst = 0, loudest = 0;
+    double tw = 0, tr = 0.001;
+    for (uint64_t at = 0; tr < 3;) {
+        if (tw <= tr) {
+            for (uint32_t i = 0; i < 128; ++i, ++at) {
+                const bool on = at / 1000 % 5 == 0;   // 23 ms of tone, 91 ms of nothing
+                const float v = on ? static_cast<float>(0.5 * std::sin(at * 0.13)) : 0.0f;
+                a[2 * i] = v;       a[2 * i + 1] = 0.0f;
+                b[2 * i] = v;       b[2 * i + 1] = 1e-20f;
+            }
+            const int64_t ns = static_cast<int64_t>(tw * 1e9) + 1;
+            skips.write(a.data(), 128, ns);
+            filters.write(b.data(), 128, ns);
+            tw += 128 / 44100.0;
+        } else {
+            const int64_t ns = static_cast<int64_t>(tr * 1e9) + 1;
+            skips.read(outA.data(), 256, ns);
+            filters.read(outB.data(), 256, ns);
+            for (size_t i = 0; i < outA.size(); ++i) {
+                worst = std::max(worst, std::fabs(outA[i] - outB[i]));
+                loudest = std::max(loudest, std::fabs(outA[i]));
+            }
+            tr += 256 / 48000.0;
+        }
+    }
+    CHECK(loudest > 0.49f);
+    CHECK(worst < 1e-12f);
+}

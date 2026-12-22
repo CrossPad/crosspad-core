@@ -238,6 +238,7 @@ private:
     void starve() {
         primed_ = false;
         have_ = 0;
+        loud_ = 0;
         pos_ = 0;
     }
 
@@ -392,12 +393,19 @@ private:
             std::memmove(work_.data(), work_.data() + first * 2,
                          (have_ - first) * 2 * sizeof(float));
             have_ -= first;
+            loud_ -= std::min(loud_, first);
             pos_ -= static_cast<double>(first);
         }
         const size_t need = static_cast<size_t>(pos_ + (want - 1) * step) + half_ + 1;
         if (need > have_) {
             const size_t room = std::min(need, work_.size() / 2) - have_;
+            const size_t was = have_;
             have_ += ring_.read(work_.data() + have_ * 2, room * 2) / 2;
+            for (size_t n = have_; n > was; --n) {
+                if (work_[2 * n - 2] == 0.0f && work_[2 * n - 1] == 0.0f) continue;
+                loud_ = n;
+                break;
+            }
         }
 
         const float* in = work_.data();
@@ -407,6 +415,11 @@ private:
         for (; i < want; ++i) {
             const size_t at = static_cast<size_t>(pos_);
             if (at + half_ >= have_) break;
+            if (at - (half_ - 1) >= loud_) {   // nothing but zeros under the filter
+                out[2 * i] = out[2 * i + 1] = 0.0f;
+                pos_ += step;
+                continue;
+            }
             const double phase = (pos_ - at) * kPhases;
             const uint32_t p = static_cast<uint32_t>(phase);
             const float a = static_cast<float>(phase - p);
@@ -444,6 +457,7 @@ private:
     // Reader only.
     std::vector<float> work_;  ///< the filter's input window, stereo
     size_t have_ = 0;          ///< frames in work_
+    size_t loud_ = 0;          ///< frames of work_ up to the last that is not silent
     double pos_ = 0;           ///< next output, in frames of work_
     bool   primed_ = false;
     bool   recovering_ = false;  ///< ran out, not primed again yet
