@@ -65,8 +65,13 @@ public:
     virtual void log(bool warning, const char* msg) = 0;
 
     /// Overviews also carry 16-bit columns (WaveOverview::lo16/hi16), for a
-    /// screen with more pixels than the CrossPad's.
+    /// screen with more pixels than the CrossPad's. A constant on the
+    /// CrossPad itself, so what makes them is not linked there.
+#if defined(ESP_PLATFORM)
+    bool fineOverview() const { return false; }
+#else
     virtual bool fineOverview() const { return false; }
+#endif
 };
 
 } // namespace crosspad
