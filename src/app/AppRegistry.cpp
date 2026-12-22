@@ -18,6 +18,14 @@ void AppRegistry::registerApp(const AppEntry& entry) {
            entry.name ? entry.name : "?", (unsigned)appCount, (unsigned)MAX_APPS);
 }
 
+bool AppRegistry::unregisterApp(const char* name) {
+    const AppEntry* found = findApp(name);
+    if (!found) return false;
+    for (size_t i = static_cast<size_t>(found - apps) + 1; i < appCount; i++) apps[i - 1] = apps[i];
+    apps[--appCount] = AppEntry{};
+    return true;
+}
+
 const AppEntry* AppRegistry::findApp(const char* name) const {
     for (size_t i = 0; i < appCount; i++) {
         if (strcmp(apps[i].name, name) == 0) {
