@@ -634,8 +634,8 @@ private:
     std::atomic<uint32_t> ringHead_{0};   // producer
     std::atomic<uint32_t> ringTail_{0};   // consumer
 
-    SequencerMode  mode_  = SequencerMode::None;
-    SequencerState state_ = SequencerState::Idle;
+    std::atomic<SequencerMode>  mode_{SequencerMode::None};     ///< set under editMutex_
+    std::atomic<SequencerState> state_{SequencerState::Idle};   ///< set under editMutex_
     Quantization   quant_ = SequencerLimits::DEFAULT_QUANTIZATION;
     /// A kit starts with one scene and gets more when somebody asks for them.
     uint8_t  sceneCount_ = 1;

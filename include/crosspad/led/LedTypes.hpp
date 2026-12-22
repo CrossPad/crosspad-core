@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include "crosspad/led/RgbColor.hpp"
 
@@ -9,11 +10,12 @@ namespace crosspad {
  * @brief Per-pad LED state tracking
  */
 struct PadLedState {
-    bool isPressed = false;
-    bool isPlaying = false;
-    bool isDimmed = false;   ///< a Loop pad muted or waiting for its bar
-    uint8_t velocity = 0;
-    uint8_t pressure = 0;
+    // Set by whoever presses or sounds the pad, the render included; read by whoever paints.
+    std::atomic<bool> isPressed{false};
+    std::atomic<bool> isPlaying{false};
+    std::atomic<bool> isDimmed{false};   ///< a Loop pad muted or waiting for its bar
+    std::atomic<uint8_t> velocity{0};
+    std::atomic<uint8_t> pressure{0};
     uint8_t midiNote = 0;
     RgbColor color{0, 0, 0};
     // Match Pad's kit defaults (Pad.hpp: 0x20FF10 / 0xFF1020) so pads look

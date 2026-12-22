@@ -38,8 +38,8 @@ void PadLedController::update() {
     // Coalesced mode: flush at most one refresh() per tick. On hardware a
     // refresh is an RMT transmission that interferes with I2S audio DMA
     // (random output clicks), so per-note-event refreshes must not reach the
-    // strip directly. The unlocked dirty read is benign — a missed flush is
-    // caught on the next tick.
+    // strip directly. A flush the unlocked look at ledsDirty_ misses is caught
+    // on the next tick.
     if (!coalesceRefresh_ || !ledStrip_) return;
     // The playing states the render recorded since the last tick: painted
     // here, under the lock the render must never wait for.

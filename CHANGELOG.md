@@ -13,6 +13,17 @@ are described in their `chore: X.Y.Z` commits.
 - `AppRegistry::unregisterApp()`, for a platform that installs and removes apps
   while it runs, and `CROSSPAD_MAX_APPS` (24 unless the build defines another
   number). A build that uses neither is as it was.
+- `SamplerEngineBase::replacePad()`: one pad of the published kit replaced under
+  a performance; a note takes all of the old pad or all of the new. `SamplerKit`
+  holds a spare pad for it (164 bytes); `kit.pad[p]` reads and writes as before.
+
+### Fixed
+
+- `PitchedInstrument`: a note, a release, a steal, the cap and a new bank no
+  longer write a voice the render is in; `installBank()` waits for a note under
+  way before it calls the old bank free.
+- The pads' LED flags, the transport's state, the battery reading and
+  `PortableKitLoader`'s current kit are atomics: other tasks read them.
 
 ## 2.61.0 — 2026-12-22
 

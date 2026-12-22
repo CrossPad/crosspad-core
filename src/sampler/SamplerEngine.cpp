@@ -94,6 +94,17 @@ CROSSPAD_COLD void SamplerEngineBase::setKit(const SamplerKit* k)
     kit_.store(k, std::memory_order_release);
 }
 
+CROSSPAD_COLD void SamplerEngineBase::replacePad(SamplerKit& kit, uint8_t pad, const KitPad& next, void (*wait)()) const
+{
+    if (pad >= kPads) return;
+    /* A note that came before the last replacement may still read what is now
+     * the spare; one that comes after it does not (as in slotInUse()). */
+    while (notesInFlight_.load(std::memory_order_seq_cst) != 0) {
+        if (wait) wait();
+    }
+    kit.pad.replace(pad, next);
+}
+
 CROSSPAD_COLD void SamplerEngineBase::setBarClock(BarClockFn fn, void* ctx)
 {
     barClockCtx_ = ctx;
@@ -724,10 +735,13 @@ void SamplerEngineBase::noteOff(uint8_t pad, uint8_t key)
 {
     if (pad >= kPads) return;
     if (key == kOwnKey) key = pad;
+    notesInFlight_.fetch_add(1, std::memory_order_seq_cst);   // it reads the pad too
     const SamplerKit* k = kit_.load(std::memory_order_acquire);
+    const bool hold = !k || k->pad[pad].mode == PadMode::Hold;
+    notesInFlight_.fetch_sub(1, std::memory_order_seq_cst);
     /* Only Hold mode listens to a release. A one-shot plays to its end and a
      * loop keeps going -- that is what the kit's playbackMode means. */
-    if (k && k->pad[pad].mode != PadMode::Hold) return;
+    if (!hold) return;
     for (auto& v : voices()) {
         if (v.state.load(std::memory_order_acquire) != static_cast<uint8_t>(VoiceState::Playing)) continue;
         if (v.pad == pad && v.key == key) v.releasing.store(true, std::memory_order_release);
