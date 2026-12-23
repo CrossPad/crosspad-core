@@ -6,6 +6,29 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.65.0 — 2026-12-23
+
+### Added
+
+- `crosspad/live/`: a computer that follows a CrossPad learns what no input
+  tells it -- transport, song, kit, background work, the pads' LEDs, meters and
+  the device itself.
+  - `LiveState.hpp`: seven sections, each a whole value with its bytes, and the
+    frame they travel in (SysEx `7D 1F 0C`). Every number is checked where it is
+    read.
+  - `StateFeed`: the CrossPad's side. Sends a section when it changed, each at
+    its own pace, all of them again when asked.
+  - `BoardModel`: the computer's side. Keeps the newest section, notices a
+    missing frame, and runs the transport on between two of them.
+  - `LiveSongEngine`, `LiveSequencer`, `LiveSampleTools`: `ISongEngine`, the
+    pattern sequencer and the sample tools as a model of the board shows them,
+    so the same apps run on them unchanged. What would change something is
+    refused.
+  - `setCardReadOnly()`: kits, songs, patterns and their backgrounds write
+    nothing to the card. Off unless a program sets it.
+- `ILedStrip::getPixel()`: the colour last set. Black where a platform does not
+  keep it.
+
 ## 2.64.0 — 2026-12-22
 
 ### Added

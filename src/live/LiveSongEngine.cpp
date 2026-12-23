@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "crosspad/live/LiveSongEngine.hpp"
+
+namespace crosspad::live {
+
+bool LiveSongEngine::follow()
+{
+    if (!on()) return false;
+    const Song s = b_.song();
+    if (s.name.empty() || (SongOpState)s.openState != SongOpState::Ready) return false;
+    std::string here;
+    {
+        std::lock_guard<std::recursive_mutex> l(in_.songMutex());
+        here = in_.song().name;
+    }
+    const SongOpState st = in_.openState();
+    if (st == SongOpState::Busy) return false;
+    const bool same = here == s.name;
+    missing_.store(!same && asking_ == s.name);
+    if (same || (asking_ == s.name && askedRevision_ == s.revision)) return false;
+    asking_ = s.name;
+    askedRevision_ = s.revision;
+    /* requestOpen() takes an element's ref too: it is the folder's name. */
+    return in_.requestOpen(s.name);
+}
+
+SongOpState LiveSongEngine::openState() const
+{
+    if (!on()) return in_.openState();
+    const auto there = (SongOpState)b_.song().openState;
+    if (there != SongOpState::Ready || missing_.load()) return there;
+    return in_.openState();
+}
+
+SongOpState LiveSongEngine::editState() const
+{
+    const SongOpState here = in_.editState();
+    if (!on() || here == SongOpState::Busy) return here;
+    if (waiting_.pending()) return SongOpState::Busy;
+    const auto there = (SongOpState)b_.work().edit;
+    return there == SongOpState::Idle ? here : there;
+}
+
+std::vector<std::string> LiveSongEngine::editReport()
+{
+    if (!on()) return in_.editReport();
+    const std::string r = b_.work().result;
+    return r.empty() ? std::vector<std::string>() : std::vector<std::string>{r};
+}
+
+FreezeState LiveSongEngine::freezeState(uint8_t t)
+{
+    if (!on()) return in_.freezeState(t);
+    return t < 8 ? (FreezeState)b_.work().freeze[t] : FreezeState::None;
+}
+
+BounceStatus LiveSongEngine::bounceStatus()
+{
+    if (!on()) return in_.bounceStatus();
+    const Work w = b_.work();
+    BounceStatus s;
+    s.state = (BounceState)w.bounce;
+    s.framesDone = w.bouncePct;
+    s.framesTotal = 100;
+    s.pieces = w.pieces;
+    s.piecesDone = w.piecesDone;
+    if (s.state == BounceState::Running) s.file = w.subject;
+    else s.error = s.state == BounceState::Failed ? w.result : std::string();
+    return s;
+}
+
+bool LiveSongEngine::seqState(SeqState& out)
+{
+    if (!on()) return in_.seqState(out);
+    const Transport t = b_.transport();
+    out = {};
+    out.playing = t.playing;
+    out.mode = t.seqsMode;
+    out.slot = t.slot; out.queued = t.queued; out.entry = t.entry; out.pass = t.pass;
+    out.frac = t.frac;
+    out.seqBars = t.seqBars; out.songBars = t.songBars;
+    return true;
+}
+
+uint32_t LiveSongEngine::positionFrames() const
+{
+    if (!on()) return in_.positionFrames();
+    const Transport t = b_.transport();
+    return t.playing ? (uint32_t)(t.bars * in_.framesPerBar()) : 0;
+}
+
+} // namespace crosspad::live

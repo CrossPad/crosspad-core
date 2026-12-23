@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "crosspad/live/ReadOnly.hpp"
 #include <crosspad/kit/PortableKitLoader.hpp>
 #include <new>
 #include <crosspad/kit/KitPathUtils.hpp>
@@ -186,6 +187,7 @@ bool PortableKitLoader::removeKit(int id) {
         if (kits_[i].path.compare(0, under.size(), under) == 0) return false;
     }
 
+    if (live::cardReadOnly()) { kits_[id] = KitInfo{}; return true; }
     /* Everything under it, ".fx" -- the copies rendered for its pads -- too. */
     if (!getFileSystem().removeTree(toFsPath(dir))) return false;
     kits_[id] = KitInfo{};     // blanked, not erased: every id and pointer holds
@@ -396,6 +398,7 @@ bool PortableKitLoader::readKitJson(const std::string& path, KitInfo& kit,
 
 bool PortableKitLoader::writeKitJson(const std::string& path,
                                       const KitInfo& kit) {
+    if (live::cardReadOnly()) return true;   // edited in memory; the CrossPad shown here writes it
     mkdirRecursive(parentDir(path));
 
     JsonDocument doc(jsonAllocator_

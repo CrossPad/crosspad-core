@@ -32,6 +32,7 @@
 // .part a mix is writing. The parts an earlier run left
 // are removed by the first pass.
 
+#include "crosspad/live/ReadOnly.hpp"
 #include "SongEngineImpl.hpp"
 
 #include <ArduinoJson.h>
@@ -972,6 +973,8 @@ bool SongEngine::Impl::pacedIsFile(const std::string& path, uint64_t atLeast) {
 }
 
 bool SongEngine::Impl::backgroundPending() {
+    /* A waveform is only read; everything else here writes to the card. */
+    if (live::cardReadOnly()) return peaksPending() && p.storageReady();
     return mix_ || contextPending() || (relinkReq_.load() && p.storageReady()) ||
            (peaksPending() && p.storageReady()) || (stretchPending() && p.storageReady()) ||
            diskBakePending() || idlePending() || (evictPending_ && p.storageReady()) ||
@@ -979,6 +982,10 @@ bool SongEngine::Impl::backgroundPending() {
 }
 
 void SongEngine::Impl::backgroundStep(bool streaming) {
+    if (live::cardReadOnly()) {
+        if (!streaming && peaksPending() && p.storageReady()) doPeaks();
+        return;
+    }
     /* The song around the element being edited first: it is what the player
      * hears next. An element's mix under way gives way to it. */
     if (contextPending() || mixing(MixJob::For::Context)) {

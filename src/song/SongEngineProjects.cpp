@@ -3,6 +3,7 @@
 // SongEngine, the projects: open, rename, delete, save, the lists of projects and clips, waveform peaks.
 // The state is SongEngine::Impl (SongEngineImpl.hpp); the worker loop is in SongEngine.cpp.
 
+#include "crosspad/live/ReadOnly.hpp"
 #include "SongEngineImpl.hpp"
 
 namespace crosspad {
@@ -232,7 +233,9 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
     const std::string dir = root + "/" + name;
     /* An element's folder is two down: the library's, then its own. */
     const size_t slash = name.find('/');
-    if (!fsx::makeDir(root) ||
+    if (live::cardReadOnly()) {
+        if (!fsx::isFolder(dir)) return SongOpState::Failed;   // not made: it is not here yet
+    } else if (!fsx::makeDir(root) ||
         (slash != std::string::npos && !fsx::makeDir(root + "/" + name.substr(0, slash))) ||
         !fsx::makeDir(dir) || !fsx::makeDir(dir + "/" + AudioSong::clipsDir())) {
         return SongOpState::Failed;
@@ -286,7 +289,7 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
     relinkReq_.store(true);
     forgetElements();
     opened_ = true;
-    if (remember) p.saveCurrent(name);
+    if (remember && !live::cardReadOnly()) p.saveCurrent(name);
     {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
         p.songOpened(song_);
@@ -379,6 +382,7 @@ void SongEngine::Impl::doSave() {
         if (!opened_) return;
         copy = song_;
     }
+    if (live::cardReadOnly()) return;   // the CrossPad shown here saves its own
     const int64_t t0 = p.nowUs();
     if (p.storageReady() && !copy.save()) logf(true, "song.json not written");
     dbgMax(dbgSaveMaxUs_, p.nowUs() - t0);
@@ -484,7 +488,7 @@ bool SongEngine::Impl::loadPeaks(const std::string& path, uint64_t wavBytes, std
 
 void SongEngine::Impl::savePeaks(const std::string& dir, const std::string& path, uint64_t wavBytes,
                                  const std::vector<uint8_t>& v) {
-    if (!fsx::makeDir(dir + "/" + kPeaksDir)) return;
+    if (live::cardReadOnly() || !fsx::makeDir(dir + "/" + kPeaksDir)) return;
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return;
     const uint32_t b = (uint32_t)wavBytes, n = (uint32_t)v.size();
