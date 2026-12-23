@@ -83,6 +83,16 @@ TEST_CASE("live: what is cut off or out of range is refused and changes nothing"
     CHECK(s.revision == 7);
 }
 
+TEST_CASE("live: a name that is not UTF-8 is shown with question marks", "[live]")
+{
+    uint8_t b[kMaxPayload];
+    Kit out;
+    const Kit k{"/crosspad/kits/\xE2\x82/kit.json", "\xC5\xBB\xF3\xB3ty \xC0\xAF \xE2\x82\xAC", false, 0};
+    REQUIRE(decode(b, encode(k, b), out));
+    CHECK(out.path == "/crosspad/kits/??/kit.json");
+    CHECK(out.name == "\xC5\xBB??ty ?? \xE2\x82\xAC");
+}
+
 TEST_CASE("live: rubbish never gets through", "[live]")
 {
     std::mt19937 rnd(7);

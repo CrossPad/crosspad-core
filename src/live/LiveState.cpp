@@ -33,6 +33,19 @@ private:
 };
 
 /// Reads what is there; ok() turns false at the first field that is not.
+/// Bytes of the UTF-8 character at @p i; 0 when there is none.
+size_t utf8Length(const std::string& s, size_t i)
+{
+    const uint8_t c = (uint8_t)s[i];
+    if (c < 0x80) return 1;
+    const size_t n = c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    if (!n || i + n > s.size()) return 0;
+    for (size_t k = 1; k < n; ++k) if (((uint8_t)s[i + k] & 0xC0) != 0x80) return 0;
+    const uint8_t d = (uint8_t)s[i + 1];   // no overlong forms, no surrogates, nothing past U+10FFFF
+    if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F)) return 0;
+    return n;
+}
+
 class Reader {
 public:
     Reader(const uint8_t* d, size_t n) : d_(d), n_(n) { if (u8() < 1) ok_ = false; }
@@ -54,7 +67,7 @@ public:
         if (!std::isfinite(v) || v < min || v > max) { ok_ = false; return 0.0f; }
         return v;
     }
-    /// Text for a screen or a path: no control characters.
+    /// Text for a screen or a path: no control characters, and always UTF-8.
     std::string text(size_t max)
     {
         const size_t len = u8();
@@ -62,6 +75,12 @@ public:
         std::string s(reinterpret_cast<const char*>(d_ + at_), len);
         at_ += len;
         for (char c : s) if ((uint8_t)c < 0x20 || c == 0x7F) ok_ = false;
+        // A name on the card may be in any code page: what is not UTF-8 reads as '?'.
+        for (size_t i = 0; i < s.size();) {
+            const size_t len8 = utf8Length(s, i);
+            if (!len8) s[i] = '?';
+            i += len8 ? len8 : 1;
+        }
         return s;
     }
     /// A path below the card's root: never up and out of it.
