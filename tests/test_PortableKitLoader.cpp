@@ -6,6 +6,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include "crosspad/kit/KitFolders.hpp"
 #include "crosspad/kit/PortableKitLoader.hpp"
+#include "crosspad/live/ReadOnly.hpp"
+#include "crosspad/live/StateFeed.hpp"
+#include "crosspad/platform/PlatformServices.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -93,4 +96,44 @@ TEST_CASE("scanKitFolders lists the kits of every folder, and a missing one has 
     CHECK(KitFolders::in(drums, KitFolders::kDrums));
     CHECK_FALSE(KitFolders::in(drums, KitFolders::kKits));
     CHECK_FALSE(KitFolders::in("/crosspad/drumsX/a/kit.json", KitFolders::kDrums));
+}
+
+TEST_CASE("a kit's unsaved edits are written for a computer, and it stays unsaved", "[kit][live]")
+{
+    Card card("kitroom_draft");
+    const std::string path = card.kit("A");
+    PortableKitLoader loader(card.root);
+    loader.scanKits(kKits);
+    auto& services = crosspad::getPlatformServices();
+    auto* const before = services.kitManager;
+    services.kitManager = &loader;
+
+    CHECK_FALSE(crosspad::live::writeDraft());               // no kit
+    REQUIRE(loader.loadKit(*loader.getKit(0)).success);
+    CHECK_FALSE(crosspad::live::writeDraft());               // nothing unsaved
+    crosspad::KitInfo& kit = *loader.getCurrentKit();
+    kit.name = "edited";
+    kit.pads[3].dirtyModified = true;
+    CHECK(crosspad::live::readKit(false, 0).edited);
+    CHECK(crosspad::live::writeDraft());
+    services.kitManager = before;
+
+    crosspad::KitInfo saved, draft;
+    REQUIRE(loader.readKitCopy(path, saved));
+    CHECK(saved.name == "A");
+    REQUIRE(loader.readKitCopy(crosspad::live::kDraft, draft));
+    CHECK(draft.name == "edited");
+    CHECK(kit.path == path);
+    CHECK(kit.pads[3].dirtyModified);
+    loader.scanKits(kKits);
+    CHECK(loader.getKitCount() == 1);
+
+    /* On a card that is only read a kit is edited in memory; a copy for oneself is no save. */
+    crosspad::live::setCardReadOnly(true);
+    CHECK(loader.saveKit(draft));
+    CHECK(loader.writeKitCopy(draft, "/copy.json"));
+    crosspad::live::setCardReadOnly(false);
+    CHECK(fs::exists(card.root + "/copy.json"));
+    REQUIRE(loader.readKitCopy(crosspad::live::kDraft, draft));
+    CHECK(draft.name == "edited");
 }

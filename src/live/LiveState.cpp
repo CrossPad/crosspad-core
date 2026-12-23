@@ -166,14 +166,14 @@ bool decode(const uint8_t* d, size_t n, Song& out)
 size_t encode(const Kit& s, uint8_t* out)
 {
     Writer w(out);
-    w.text(s.path, 2 * kMaxText); w.flag(s.loading); w.u8(s.progress); w.text(s.name, 40);
+    w.text(s.path, 2 * kMaxText); w.flag(s.loading); w.u8(s.progress); w.text(s.name, 40); w.flag(s.edited);
     return w.size();
 }
 bool decode(const uint8_t* d, size_t n, Kit& out)
 {
     Reader r(d, n);
     Kit s;
-    s.path = r.path(2 * kMaxText); s.loading = r.flag(); s.progress = r.below(101); s.name = r.text(40);
+    s.path = r.path(2 * kMaxText); s.loading = r.flag(); s.progress = r.below(101); s.name = r.text(40); s.edited = r.flag();
     return done(r, s, out);
 }
 

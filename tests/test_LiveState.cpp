@@ -42,9 +42,9 @@ TEST_CASE("live: a section comes back as it went", "[live]")
     CHECK(t2.scene == 5); CHECK(t2.bpm == Approx(92.5f)); CHECK(t2.bars == Approx(12.625));
     CHECK(t2.loopTo == 8); CHECK(t2.slot == 2); CHECK(t2.queued == -1); CHECK(t2.click);
 
-    Kit k{"/crosspad/kits/Żółty/kit.json", "Żółty", true, 40}, k2;
+    Kit k{"/crosspad/kits/Żółty/kit.json", "Żółty", true, 40, true}, k2;
     REQUIRE(decode(b, encode(k, b), k2));
-    CHECK(k2.path == k.path); CHECK(k2.name == k.name); CHECK(k2.loading); CHECK(k2.progress == 40);
+    CHECK(k2.path == k.path); CHECK(k2.name == k.name); CHECK(k2.loading); CHECK(k2.progress == 40); CHECK(k2.edited);
 
     Work w; w.freeze[3] = 2; w.recording = true; w.recFrames = 44100; w.subject = "/RECORDINGS/a.wav";
     Work w2;

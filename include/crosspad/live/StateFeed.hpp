@@ -16,6 +16,8 @@
 
 #include <mutex>
 
+namespace crosspad { struct KitInfo; }
+
 namespace crosspad::live {
 
 class StateFeed {
@@ -69,6 +71,12 @@ Transport readTransport();
 Song      readSong();
 /// The kit loader is the sampler's: its two facts come from the caller.
 Kit       readKit(bool loading, int progress);
+bool      kitEdited(const KitInfo& kit);
+
+/// The current kit with its unsaved edits, on the card for a computer that did not see them made. The
+/// UI's thread. False: there are none.
+constexpr const char* kDraft = "/crosspad/.live/kit.json";
+bool      writeDraft();
 /// @p cardRoot is taken off the paths ("/sdcard").
 Work      readWork(const char* cardRoot);
 

@@ -38,6 +38,7 @@ public:
     KitLoadResult loadKit(KitInfo& kit) override;
     bool saveKit(const KitInfo& kit) override;
     bool readKitCopy(const std::string& kitJsonPath, KitInfo& out) override;
+    bool writeKitCopy(const KitInfo& kit, const std::string& kitJsonPath) override;
 
     // ── IKitManager (memory) ───────────────────────────────────────
     void releaseRetiredKit() override;
@@ -98,6 +99,8 @@ protected:
     /// Serialize and write a kit JSON file (creates parent dirs if needed),
     /// through `.tmp` and `.bak`: a failed save leaves the old file as it was.
     bool writeKitJson(const std::string& path, const KitInfo& kit);
+    /// ... and everybody told that the kit was saved.
+    bool save(const KitInfo& kit);
 
     /// Free the sample payload of a kit that is no longer current, so it can
     /// be re-parsed on demand. Metadata survives; a kit holding unsaved pad

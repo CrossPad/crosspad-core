@@ -27,6 +27,8 @@ public:
     /// The platform's loop: opens the song the CrossPad has open. True when a
     /// song was asked for now.
     bool follow();
+    /// The open song read from the card again: the CrossPad wrote it, and what is here is not that.
+    void reopen();
     /// The CrossPad's song is not on this side's card.
     bool songMissing() const { return missing_.load(); }
 
@@ -44,6 +46,7 @@ public:
     std::vector<ClipInfo> clips() override { return in_.clips(); }
     uint32_t listGeneration() const override { return in_.listGeneration(); }
     uint32_t openGeneration() const override { return in_.openGeneration(); }
+    void clipsCame() override { in_.clipsCame(); }
     bool clipPeaks(const std::string& file, ClipPeaks& out) override { return in_.clipPeaks(file, out); }
     uint32_t peaksGeneration() const override { return in_.peaksGeneration(); }
     uint32_t framesPerBar() override { return in_.framesPerBar(); }

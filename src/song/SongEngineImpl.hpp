@@ -674,6 +674,7 @@ struct SongEngine::Impl {
     std::vector<ClipInfo> clips();
     uint32_t listGeneration() const { return listGen_.load(); }
     uint32_t openGeneration() const { return openGen_.load(); }
+    void clipsCame();
     uint32_t playEndBars();
     bool bounceSeqTrack(uint8_t track);
     bool freezeTrack(uint8_t track);

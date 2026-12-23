@@ -167,13 +167,29 @@ Song readSong()
     return s;
 }
 
+bool kitEdited(const KitInfo& kit)
+{
+    return std::any_of(std::begin(kit.pads), std::end(kit.pads), [](const auto& p) { return p.dirtyModified; });
+}
+
+bool writeDraft()
+{
+    IKitManager* mgr = getKitManager();
+    const KitInfo* kit = mgr ? mgr->getCurrentKit() : nullptr;
+    return kit && kitEdited(*kit) && mgr->writeKitCopy(*kit, kDraft);
+}
+
 Kit readKit(bool loading, int progress)
 {
     Kit k;
     k.loading = loading;
     k.progress = (uint8_t)std::clamp(progress, 0, 100);
     if (IKitManager* mgr = getKitManager()) {
-        if (const KitInfo* kit = mgr->getCurrentKit()) { k.path = kit->path; k.name = kit->name; }
+        if (const KitInfo* kit = mgr->getCurrentKit()) {
+            k.path = kit->path;
+            k.name = kit->name;
+            k.edited = kitEdited(*kit);
+        }
     }
     return k;
 }

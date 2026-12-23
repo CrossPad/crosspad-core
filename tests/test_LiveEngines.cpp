@@ -227,6 +227,35 @@ TEST_CASE("live: the pattern's hits light the pads as the position passes them",
     CHECK(hits.back() == -3);
 }
 
+TEST_CASE("live: a waveform is shown before its sample has come", "[live]")
+{
+    Rig rig;
+    REQUIRE(rig.open("one"));
+    const fs::path wav = rig.clipsDir("one") / "a.wav", away = fs::path(rig.platform.root) / "away.wav";
+    writeClip(wav.string(), 5000, 16384);
+    ClipPeaks peaks;
+    REQUIRE(waitFor([&] { return rig.engine->clipPeaks("a.wav", peaks); }));   // beside the song now
+    fs::rename(wav, away);
+    REQUIRE(rig.open("other"));
+    (void)rig.engine->clipPeaks("x.wav", peaks);
+
+    ReadOnlyScope ro;
+    REQUIRE(rig.engine->requestOpen("one"));
+    REQUIRE(waitFor([&] { return rig.engine->openState() == SongOpState::Ready && rig.engine->song().name == "one"; }));
+    REQUIRE(waitFor([&] { return rig.engine->clipPeaks("a.wav", peaks); }));
+    CHECK(peaks.values->size() == 5);
+    CHECK_FALSE(peaks.missing);
+
+    /* One with neither is missing, until it comes. */
+    REQUIRE(waitFor([&] { return rig.engine->clipPeaks("b.wav", peaks); }));
+    CHECK(peaks.missing);
+    fs::rename(away, rig.clipsDir("one") / "b.wav");
+    rig.engine->clipsCame();
+    REQUIRE(waitFor([&] { return rig.engine->clipPeaks("b.wav", peaks); }));
+    CHECK_FALSE(peaks.missing);
+    CHECK(peaks.values->size() == 5);
+}
+
 TEST_CASE("live: a read-only card stays as it is, whatever is edited", "[live]")
 {
     Rig rig;
@@ -249,8 +278,6 @@ TEST_CASE("live: a read-only card stays as it is, whatever is edited", "[live]")
     REQUIRE(rig.engine->requestOpen("not there"));
     REQUIRE(waitFor([&] { return rig.engine->openState() == SongOpState::Ready && rig.engine->song().name == "not there"; }));
     CHECK(rig.engine->song().bpm != 77.0f);   // empty here, and made nowhere
-    PatternSequencer seq;
-    CHECK(SequenceStore::save(seq, rig.platform.root + "/sequences.json"));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(contents(rig.platform.root) == before);
     CHECK(rig.platform.current == current);

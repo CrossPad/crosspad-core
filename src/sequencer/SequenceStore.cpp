@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "crosspad/live/ReadOnly.hpp"
 #include "crosspad/sequencer/SequenceStore.hpp"
 #include "crosspad/platform/IFileSystem.hpp"
 #include "../util/JsonStdio.hpp"
@@ -12,7 +11,6 @@ namespace crosspad {
 
 bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
 {
-    if (live::cardReadOnly()) return true;   // the CrossPad shown here writes them
     /* Write beside the real file and rename over it. A card pulled or a board
      * reset halfway through then costs the *new* take, never the one already
      * on the card -- an SD write is not atomic and this file is the only copy

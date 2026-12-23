@@ -30,6 +30,16 @@ bool LiveSongEngine::follow()
     return in_.requestOpen(s.name);
 }
 
+void LiveSongEngine::reopen()
+{
+    std::string name;
+    {
+        std::lock_guard<std::recursive_mutex> l(in_.songMutex());
+        name = in_.song().name;
+    }
+    if (!name.empty() && in_.openState() != SongOpState::Busy) in_.requestOpen(name);
+}
+
 SongOpState LiveSongEngine::openState() const
 {
     if (!on()) return in_.openState();

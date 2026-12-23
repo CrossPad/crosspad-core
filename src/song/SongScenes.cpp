@@ -161,6 +161,10 @@ void SongScenes::sweep(const std::string& cardRoot)
         return;
     }
     if (current_.empty()) return;
+    if (reread_.exchange(false, std::memory_order_acquire) && SequenceStore::load(seq_, current_)) {
+        seq_.clearDirty();
+        return;
+    }
 
     const bool forced = saveNow_.exchange(false, std::memory_order_acquire);
     if (!forced && !seq_.dirty()) return;

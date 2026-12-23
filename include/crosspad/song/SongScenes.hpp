@@ -51,6 +51,10 @@ public:
     /// Write on the next sweep even if nothing is marked dirty. Any thread.
     void saveSoon() { saveNow_.store(true, std::memory_order_release); }
 
+    /// Somebody else wrote the open song's file: read it anew on the next
+    /// sweep. Any thread.
+    void reread() { reread_.store(true, std::memory_order_release); }
+
     /// The file the scenes are read from and written to -- the open song's --
     /// "" until one was read. Any thread.
     std::string currentFile() const;
@@ -76,6 +80,7 @@ private:
     std::string current_;             // the sweep's; empty until a file was read
     std::string warned_;              // the sweep's: an unreadable file said once
     std::atomic<bool> saveNow_{false};
+    std::atomic<bool> reread_{false};
 };
 
 } // namespace crosspad

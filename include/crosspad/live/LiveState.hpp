@@ -85,6 +85,7 @@ struct Kit {
     std::string name;
     bool        loading = false;
     uint8_t     progress = 0;      ///< percent
+    bool        edited = false;    ///< changed since it was saved
 };
 
 /// What runs in the background and what it came to.

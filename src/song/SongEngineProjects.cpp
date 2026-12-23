@@ -85,6 +85,15 @@ bool SongEngine::Impl::clipPeaks(const std::string& file, ClipPeaks& out) {
     return false;
 }
 
+void SongEngine::Impl::clipsCame() {
+    {
+        std::lock_guard<std::mutex> l(peaksMutex_);
+        for (const std::string& file : peaksMissing_) peaks_.erase(file);
+        peaksMissing_.clear();
+    }
+    peaksGen_.fetch_add(1);
+}
+
 /// Why a playing song can be silent: the published gains the worker
 /// gates on, how many segments flatten() gave each track, where the
 /// write head is against the end, and what the ring holds; the context
@@ -415,6 +424,15 @@ void SongEngine::Impl::doPeaks() {
      * of its audio, and a screen has to be able to say so. */
     const bool here = fsx::fileInfo(wav, bytes, modified);
     if (!here) logf(false, "clip %s has no file in clips/", file.c_str());
+    /* Of a sample still on its way from the CrossPad shown here, its waveform may have come. */
+    if (!here && live::cardReadOnly()) {
+        if (std::FILE* f = std::fopen(cache.c_str(), "rb")) {
+            uint8_t h[12] = {};
+            if (std::fread(h, 1, sizeof h, f) == sizeof h) bytes = h[8] | h[9] << 8 | h[10] << 16 | (uint32_t)h[11] << 24;
+            std::fclose(f);
+            loadPeaks(cache, bytes, *values);
+        }
+    }
     if (here && !loadPeaks(cache, bytes, *values)) {
         if (!readPeaks(wav, *values)) return;
         if (!values->empty()) savePeaks(dir, cache, bytes, *values);
@@ -423,7 +441,7 @@ void SongEngine::Impl::doPeaks() {
         std::lock_guard<std::mutex> l(peaksMutex_);
         if (dir != peaksDir_) return;           // another project opened meanwhile
         peaks_[file] = std::move(values);
-        if (here) peaksMissing_.erase(file);
+        if (here || !peaks_[file]->empty()) peaksMissing_.erase(file);
         else      peaksMissing_.insert(file);
         peaksWanted_.erase(std::remove(peaksWanted_.begin(), peaksWanted_.end(), file), peaksWanted_.end());
     }
