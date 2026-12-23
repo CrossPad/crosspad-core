@@ -154,7 +154,10 @@ void CardServer::list(const Ask& a)
         while (from && m_->folders[from - 1]) --from;
         const std::string folder(m_->folders + from);
         top = from;
-        if (!fs.isDir((root_ + folder).c_str())) continue;
+        FileStat dir;
+        const FsStat is = fs.stat((root_ + folder).c_str(), &dir);
+        if (is == FsStat::Failed) all.status = CardStatus::Failed;   // a card pulled out is not an empty one
+        if (is != FsStat::Found || !dir.isDir) continue;
         const CardEntry head{true, folder, 0, 0};
         if (!encodeEntry(page, used, sizeof page, head)) { flush(); encodeEntry(page, used, sizeof page, head); }
         const bool whole = fs.forEach(root_ + folder, [&](const char* name, bool isDir) {
@@ -162,7 +165,9 @@ void CardServer::list(const Ask& a)
             if (!cardMirrored(path)) return on();
             if (isDir) { push(path); return on(); }
             FileStat st;
-            if (fs.stat((root_ + path).c_str(), &st) != FsStat::Found || st.isDir) return on();
+            const FsStat f = fs.stat((root_ + path).c_str(), &st);
+            if (f == FsStat::Failed) all.status = CardStatus::Failed;
+            if (f != FsStat::Found || st.isDir) return on();
             const CardEntry e{false, name, (uint32_t)st.size, (uint32_t)st.modified};
             if (!encodeEntry(page, used, sizeof page, e)) {
                 flush();                         // the folder's name once more, in a new frame
