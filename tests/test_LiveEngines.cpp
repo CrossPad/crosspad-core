@@ -247,7 +247,8 @@ TEST_CASE("live: a read-only card stays as it is, whatever is edited", "[live]")
     ClipPeaks peaks;
     waitFor([&] { return rig.engine->clipPeaks("a.wav", peaks); }, 500);
     REQUIRE(rig.engine->requestOpen("not there"));
-    REQUIRE(waitFor([&] { return rig.engine->openState() == SongOpState::Failed; }));
+    REQUIRE(waitFor([&] { return rig.engine->openState() == SongOpState::Ready && rig.engine->song().name == "not there"; }));
+    CHECK(rig.engine->song().bpm != 77.0f);   // empty here, and made nowhere
     PatternSequencer seq;
     CHECK(SequenceStore::save(seq, rig.platform.root + "/sequences.json"));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));

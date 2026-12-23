@@ -233,11 +233,10 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
     const std::string dir = root + "/" + name;
     /* An element's folder is two down: the library's, then its own. */
     const size_t slash = name.find('/');
-    if (live::cardReadOnly()) {
-        if (!fsx::isFolder(dir)) return SongOpState::Failed;   // not made: it is not here yet
-    } else if (!fsx::makeDir(root) ||
+    /* Read only, a song that is not here opens empty under its name, and stays off the card. */
+    if (!live::cardReadOnly() && (!fsx::makeDir(root) ||
         (slash != std::string::npos && !fsx::makeDir(root + "/" + name.substr(0, slash))) ||
-        !fsx::makeDir(dir) || !fsx::makeDir(dir + "/" + AudioSong::clipsDir())) {
+        !fsx::makeDir(dir) || !fsx::makeDir(dir + "/" + AudioSong::clipsDir()))) {
         return SongOpState::Failed;
     }
     AudioSong fresh;

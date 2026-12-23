@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/live/LiveSongEngine.hpp"
 
+#include "crosspad/platform/IFileSystem.hpp"
+
 namespace crosspad::live {
 
 bool LiveSongEngine::follow()
@@ -8,15 +10,19 @@ bool LiveSongEngine::follow()
     if (!on()) return false;
     const Song s = b_.song();
     if (s.name.empty() || (SongOpState)s.openState != SongOpState::Ready) return false;
-    std::string here;
+    if (in_.openState() == SongOpState::Busy) return false;
+    std::string here, dir;
     {
         std::lock_guard<std::recursive_mutex> l(in_.songMutex());
         here = in_.song().name;
+        dir = in_.song().dir;
     }
-    const SongOpState st = in_.openState();
-    if (st == SongOpState::Busy) return false;
     const bool same = here == s.name;
-    missing_.store(!same && asking_ == s.name);
+    /* A song that is not on this card is open too, empty. */
+    if (const uint32_t opened = in_.openGeneration(); same && opened != looked_) {
+        looked_ = opened;
+        missing_.store(getFileSystem().stat(dir.c_str(), nullptr) == FsStat::Missing);
+    }
     if (same || (asking_ == s.name && askedRevision_ == s.revision)) return false;
     asking_ = s.name;
     askedRevision_ = s.revision;

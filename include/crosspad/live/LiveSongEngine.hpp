@@ -162,6 +162,7 @@ private:
     const BoardModel& b_;
     std::string asking_;                      ///< the name follow() asked for last
     uint32_t askedRevision_ = 0;
+    uint32_t looked_ = ~0u;               ///< the opening whose folder was looked for
     std::atomic<bool> missing_{false};
     Asked waiting_{b_};
 };

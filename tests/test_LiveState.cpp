@@ -89,7 +89,7 @@ TEST_CASE("live: a name that is not UTF-8 is shown with question marks", "[live]
     Kit out;
     const Kit k{"/crosspad/kits/\xE2\x82/kit.json", "\xC5\xBB\xF3\xB3ty \xC0\xAF \xE2\x82\xAC", false, 0};
     REQUIRE(decode(b, encode(k, b), out));
-    CHECK(out.path == "/crosspad/kits/??/kit.json");
+    CHECK(out.path == "/crosspad/kits/?" "?/kit.json");
     CHECK(out.name == "\xC5\xBB??ty ?? \xE2\x82\xAC");
 }
 
