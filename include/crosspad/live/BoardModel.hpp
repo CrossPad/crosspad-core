@@ -24,7 +24,8 @@ public:
     using Clock = uint32_t (*)();
     void setClock(Clock c) { clock_ = c; }
 
-    /// A message as it arrived. False: not a state frame, or one that is wrong.
+    /// A message as it arrived. False: not a state frame, or one that is wrong. A section of a newer
+    /// firmware's is passed over.
     bool apply(const uint8_t* d, size_t n);
 
     /// Frames were missed since the last call: ask for everything again.
@@ -47,6 +48,8 @@ public:
     Leds   leds() const   { return read(leds_); }
     Meters meters() const { return read(meters_); }
     Device device() const { return read(device_); }
+    /// @p tick: when the CrossPad was there, by its own clock (28 bits).
+    Place  place(uint32_t& tick) const;
 
     struct Stats { uint32_t frames = 0, bad = 0, gaps = 0; };
     Stats stats() const { return read(stats_); }
@@ -56,8 +59,8 @@ private:
 
     mutable std::mutex mutex_;
     Clock clock_ = nullptr;
-    Transport transport_; Song song_; Kit kit_; Work work_; Leds leds_; Meters meters_; Device device_;
-    uint32_t transportTick_ = 0;
+    Transport transport_; Song song_; Kit kit_; Work work_; Leds leds_; Meters meters_; Device device_; Place place_;
+    uint32_t transportTick_ = 0, placeTick_ = 0;
     uint32_t revision_[kSections] = {};
     int      seq_ = -1;            ///< of the last frame; -1 before one
     bool     gap_ = false;

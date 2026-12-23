@@ -26,8 +26,8 @@
 
 namespace crosspad::live {
 
-enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device };
-constexpr uint8_t kSections = 7;
+enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device, Place };
+constexpr uint8_t kSections = 8;
 
 constexpr uint8_t kStateSub = 0x0C;          ///< F0 7D 1F <sub>
 constexpr size_t  kHead = 11;                ///< F0 .. the tick
@@ -138,6 +138,20 @@ struct Device {
     bool        card = false;
     uint32_t    cardId = 0;        ///< the volume's serial number; 0 unknown
 };
+
+/// Which screen is in front and where in it: what a computer that did not see
+/// how it was reached cannot tell. The bytes are the app's own.
+struct Place {
+    static constexpr size_t kMaxBytes = 170;
+    std::string app;               ///< its name; "" on the home screen
+    std::string under;             ///< the app a screen that is not in the launcher was opened for
+    uint8_t     bar = 0;           ///< the page of the top bar
+    uint8_t     size = 0;          ///< 0: the app says nothing
+    uint8_t     bytes[kMaxBytes] = {};
+
+    bool operator==(const Place& o) const;
+    bool operator!=(const Place& o) const { return !(*this == o); }
+};
 enum class UsbProfile : uint8_t { Unknown = 0, MidiSerial, MidiAudio };
 
 /* Payloads: a section's version byte, then its fields. encode() returns the
@@ -150,6 +164,7 @@ size_t encode(const Work& s, uint8_t* out);
 size_t encode(const Leds& s, uint8_t* out);
 size_t encode(const Meters& s, uint8_t* out);
 size_t encode(const Device& s, uint8_t* out);
+size_t encode(const Place& s, uint8_t* out);
 bool decode(const uint8_t* d, size_t n, Transport& out);
 bool decode(const uint8_t* d, size_t n, Song& out);
 bool decode(const uint8_t* d, size_t n, Kit& out);
@@ -157,12 +172,13 @@ bool decode(const uint8_t* d, size_t n, Work& out);
 bool decode(const uint8_t* d, size_t n, Leds& out);
 bool decode(const uint8_t* d, size_t n, Meters& out);
 bool decode(const uint8_t* d, size_t n, Device& out);
+bool decode(const uint8_t* d, size_t n, Place& out);
 
 /// The frame of a payload; its length, at most kMaxFrame.
 size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const uint8_t* payload, size_t n);
 
 struct Parsed {
-    Section  section;
+    Section  section;              ///< may be one this side does not know
     unsigned seq;
     uint32_t tick;                 ///< 28 bits of the board's lv_tick
     uint8_t  payload[kMaxPayload];

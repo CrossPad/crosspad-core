@@ -27,7 +27,7 @@ int pump(StateFeed& f, BoardModel& m, uint32_t ms)
 void putAll(StateFeed& f, const Transport& t = {})
 {
     f.put(t, 0); f.put(Song{}, 0); f.put(Kit{}, 0); f.put(Work{}, 0);
-    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0);
+    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0); f.put(Place{}, 0);
 }
 } // namespace
 
@@ -81,6 +81,34 @@ TEST_CASE("live: what is cut off or out of range is refused and changes nothing"
     Song s;
     CHECK(decode(b, m + 1, s));
     CHECK(s.revision == 7);
+}
+
+TEST_CASE("live: where an app is comes back as it went, and a longer one is refused", "[live]")
+{
+    uint8_t b[kMaxPayload];
+    Place p; p.app = "Kit selector"; p.under = "Sampler"; p.bar = 1; p.size = Place::kMaxBytes;
+    for (size_t i = 0; i < p.size; ++i) p.bytes[i] = (uint8_t)(i * 7);
+    Place back;
+    const size_t n = encode(p, b);
+    REQUIRE(decode(b, n, back));
+    CHECK(back == p);
+    CHECK_FALSE(decode(b, n - 1, back));
+    b[1 + 1 + p.app.size() + 1 + p.under.size() + 1] = Place::kMaxBytes + 1;
+    CHECK_FALSE(decode(b, n, back));
+    CHECK(back == p);
+}
+
+TEST_CASE("live: a section of a newer firmware is passed over, without a gap", "[live]")
+{
+    BoardModel m;
+    uint8_t p[kMaxPayload], f[kMaxFrame];
+    const Song song;
+    const size_t n = encode(song, p);
+    CHECK(m.apply(f, frame(f, Section::Song, 0, 1, p, n)));
+    CHECK(m.apply(f, frame(f, (Section)(kSections + 1), 1, 2, p, n)));
+    CHECK(m.apply(f, frame(f, Section::Song, 2, 3, p, n)));
+    CHECK_FALSE(m.takeGap());
+    CHECK(m.stats().bad == 0);
 }
 
 TEST_CASE("live: a name that is not UTF-8 is shown with question marks", "[live]")

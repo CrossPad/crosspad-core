@@ -41,6 +41,11 @@ bool BoardModel::apply(const uint8_t* d, size_t n)
         case Section::Leds:   ok = decode(p.payload, p.size, leds_); break;
         case Section::Meters: ok = decode(p.payload, p.size, meters_); break;
         case Section::Device: ok = decode(p.payload, p.size, device_); break;
+        case Section::Place:
+            ok = decode(p.payload, p.size, place_);
+            if (ok) placeTick_ = p.tick;
+            break;
+        default: return true;
     }
     if (!ok) { ++stats_.bad; return false; }
     ++stats_.frames;
@@ -59,10 +64,17 @@ bool BoardModel::takeGap()
 void BoardModel::reset()
 {
     std::lock_guard<std::mutex> l(mutex_);
-    transport_ = {}; song_ = {}; kit_ = {}; work_ = {}; leds_ = {}; meters_ = {}; device_ = {};
+    transport_ = {}; song_ = {}; kit_ = {}; work_ = {}; leds_ = {}; meters_ = {}; device_ = {}; place_ = {};
     std::fill(std::begin(revision_), std::end(revision_), 0u);
     seq_ = -1;
     gap_ = false;
+}
+
+Place BoardModel::place(uint32_t& tick) const
+{
+    std::lock_guard<std::mutex> l(mutex_);
+    tick = placeTick_;
+    return place_;
 }
 
 bool BoardModel::has(Section s) const { return revision(s) != 0; }

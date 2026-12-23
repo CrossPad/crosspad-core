@@ -256,6 +256,33 @@ bool decode(const uint8_t* d, size_t n, Device& out)
     return done(r, s, out);
 }
 
+// ── Place ───────────────────────────────────────────────────────────────────
+
+bool Place::operator==(const Place& o) const
+{
+    return app == o.app && under == o.under && bar == o.bar && size == o.size && !std::memcmp(bytes, o.bytes, size);
+}
+
+size_t encode(const Place& s, uint8_t* out)
+{
+    static_assert(1 + 32 + 32 + 1 + 1 + Place::kMaxBytes <= kMaxPayload, "an app's place does not fit");
+    Writer w(out);
+    w.text(s.app, 31); w.text(s.under, 31); w.u8(s.bar);
+    w.u8(s.size);
+    for (uint8_t i = 0; i < s.size; ++i) w.u8(s.bytes[i]);
+    return w.size();
+}
+bool decode(const uint8_t* d, size_t n, Place& out)
+{
+    Reader r(d, n);
+    Place s;
+    s.app = r.text(31); s.under = r.text(31); s.bar = r.u8();
+    s.size = r.below(Place::kMaxBytes + 1);
+    if (!r.ok()) return false;
+    for (uint8_t i = 0; i < s.size; ++i) s.bytes[i] = r.u8();
+    return done(r, s, out);
+}
+
 // ── Frames ──────────────────────────────────────────────────────────────────
 
 size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const uint8_t* payload, size_t n)
@@ -276,7 +303,7 @@ bool parse(const uint8_t* d, size_t n, Parsed& out)
     if (n < kHead + 2 || n > kMaxFrame || d[0] != 0xF0 || d[1] != 0x7D || d[2] != 0x1F || d[3] != kStateSub || d[n - 1] != 0xF7)
         return false;
     for (size_t i = 4; i + 1 < n; ++i) if (d[i] & 0x80) return false;
-    if (d[4] < 1 || d[4] > kSections) return false;
+    if (d[4] < 1) return false;
     out.section = (Section)d[4];
     out.seq = ((unsigned)d[5] << 7) | d[6];
     out.tick = ((uint32_t)d[7] << 21) | ((uint32_t)d[8] << 14) | ((uint32_t)d[9] << 7) | d[10];
