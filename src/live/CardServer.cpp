@@ -149,6 +149,14 @@ void CardServer::list(const Ask& a)
         if (used) put(CardMessage::Entries, a.id, page, used);
         used = 0;
     };
+    FileStat help;
+    if (!a.path[0] && !help_.empty() && fs.stat(help_.c_str(), &help) == FsStat::Found) {
+        const char* name = std::strrchr(kCardHelp, '/') + 1;
+        encodeEntry(page, used, sizeof page, {true, std::string(kCardHelp, name - 1), 0, 0});
+        encodeEntry(page, used, sizeof page, {false, name, (uint32_t)help.size, (uint32_t)help.modified});
+        flush();
+        ++all.size;
+    }
     while (top && on()) {
         size_t from = --top;
         while (from && m_->folders[from - 1]) --from;
@@ -189,7 +197,7 @@ void CardServer::list(const Ask& a)
 void CardServer::read(const Ask& a, bool send)
 {
     IFileSystem& fs = getFileSystem();
-    const std::string path = root_ + a.path;
+    const std::string path = help_.empty() || std::strcmp(a.path, kCardHelp) != 0 ? root_ + a.path : help_;
     CardDone r;
     FileStat st;
     if (!a.path[0]) { r.status = CardStatus::Refused; done(a.id, r); return; }

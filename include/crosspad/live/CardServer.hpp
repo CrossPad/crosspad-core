@@ -25,7 +25,8 @@ namespace crosspad::live {
 class CardServer {
 public:
     /// @p root the card's mount point. @p wait gives the other tasks a moment, on the worker's.
-    CardServer(const char* root, void (*wait)()) : root_(root), wait_(wait) {}
+    /// @p help the file given as kCardHelp; "" none.
+    CardServer(const char* root, void (*wait)(), const char* help = "") : root_(root), help_(help), wait_(wait) {}
     ~CardServer() { stop(); release(); }
     CardServer(const CardServer&) = delete;
     CardServer& operator=(const CardServer&) = delete;
@@ -83,7 +84,7 @@ private:
     void list(const Ask& a);
     void read(const Ask& a, bool send);
 
-    const std::string root_;
+    const std::string root_, help_;
     void (*const wait_)();
     std::atomic<bool> on_{false};
     std::mutex mutex_;                 ///< the asks, the notes, and m_ coming and going

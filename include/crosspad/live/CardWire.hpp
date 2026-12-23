@@ -25,6 +25,8 @@ constexpr size_t  kCardHead = 7;                 ///< F0 .. the id
 constexpr size_t  kCardPayload = 210;            ///< of a frame, unpacked
 constexpr size_t  kCardFrame = kCardHead + kCardPayload / 7 * 8 + 1;
 constexpr size_t  kCardPath = 190;               ///< bytes; a longer path is not mirrored
+/// Not of the card: the CrossPad's own Help, one text a firmware kit, given under this name.
+constexpr char    kCardHelp[] = "/crosspad/help.md";
 constexpr unsigned kCardIds = 1u << 14;
 
 enum class CardMessage : uint8_t {

@@ -33,7 +33,7 @@ struct Wire {
     static Wire*& self() { static Wire* w = nullptr; return w; }
     CardServer server;
     std::vector<CardFrame> got;
-    explicit Wire(const Card& c) : server(c.root.string().c_str(), [] { self()->pump(); }) { self() = this; REQUIRE(server.start()); }
+    explicit Wire(const Card& c, const std::string& help = "") : server(c.root.string().c_str(), [] { self()->pump(); }, help.c_str()) { self() = this; REQUIRE(server.start()); }
     void pump()
     {
         uint8_t b[kCardFrame];
@@ -248,6 +248,22 @@ TEST_CASE("card: nothing is kept once no computer follows", "[live]")
     w.server.written(c.at("/SONGS/a/x.wav").c_str(), 1);
     REQUIRE(w.server.start());                   // and again
     CHECK(w.list().size() == 1);
+}
+
+TEST_CASE("card: the CrossPad's Help comes with it", "[live]")
+{
+    Card c;
+    c.put("/crosspad/a.txt", "abc");
+    const std::string text = c.put("/elsewhere/instructions.md", std::string(5000, 'h'));
+    Wire w(c, c.at("/elsewhere/instructions.md"));
+    CHECK(w.list() == std::map<std::string, uint32_t>{{"/crosspad/a.txt", 3}, {kCardHelp, 5000}});
+    CHECK(w.list("/crosspad").size() == 1);
+    std::string got;
+    CHECK(w.get(kCardHelp, 0, 9000, got).status == CardStatus::Ok);
+    CHECK(got == text);
+    Wire none(c, c.at("/elsewhere/gone.md"));
+    CHECK(none.list().size() == 1);
+    CHECK(none.get(kCardHelp, 0, 10, got).status == CardStatus::Missing);
 }
 
 TEST_CASE("card: a computer comes and goes while the worker works", "[live]")
