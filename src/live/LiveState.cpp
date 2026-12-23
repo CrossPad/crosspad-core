@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/live/LiveState.hpp"
+#include "Wire.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -33,19 +34,6 @@ private:
 };
 
 /// Reads what is there; ok() turns false at the first field that is not.
-/// Bytes of the UTF-8 character at @p i; 0 when there is none.
-size_t utf8Length(const std::string& s, size_t i)
-{
-    const uint8_t c = (uint8_t)s[i];
-    if (c < 0x80) return 1;
-    const size_t n = c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
-    if (!n || i + n > s.size()) return 0;
-    for (size_t k = 1; k < n; ++k) if (((uint8_t)s[i + k] & 0xC0) != 0x80) return 0;
-    const uint8_t d = (uint8_t)s[i + 1];   // no overlong forms, no surrogates, nothing past U+10FFFF
-    if ((c == 0xE0 && d < 0xA0) || (c == 0xED && d > 0x9F) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d > 0x8F)) return 0;
-    return n;
-}
-
 class Reader {
 public:
     Reader(const uint8_t* d, size_t n) : d_(d), n_(n) { if (u8() < 1) ok_ = false; }
@@ -105,8 +93,6 @@ private:
 
 constexpr float kMaxBars = 1.0e6f;
 constexpr float kMaxBpm = 1000.0f;
-
-void put7(uint8_t* p, uint32_t v, int n) { for (int i = n - 1; i >= 0; --i) { p[i] = v & 0x7F; v >>= 7; } }
 
 template <class T> bool done(const Reader& r, T& v, T& out)
 {
@@ -280,13 +266,7 @@ size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const u
     put7(out + 5, seq % kSeqSpan, 2);
     put7(out + 7, tick & 0x0FFFFFFF, 4);
     size_t at = kHead;
-    for (size_t i = 0; i < n; i += 7) {
-        const size_t m = n - i < 7 ? n - i : 7;
-        uint8_t hi = 0;
-        for (size_t k = 0; k < m; ++k) hi |= (uint8_t)((payload[i + k] >> 7) << k);
-        out[at++] = hi;
-        for (size_t k = 0; k < m; ++k) out[at++] = payload[i + k] & 0x7F;
-    }
+    at += pack7(out + at, payload, n);
     out[at++] = 0xF7;
     return at;
 }
@@ -300,15 +280,7 @@ bool parse(const uint8_t* d, size_t n, Parsed& out)
     out.section = (Section)d[4];
     out.seq = ((unsigned)d[5] << 7) | d[6];
     out.tick = ((uint32_t)d[7] << 21) | ((uint32_t)d[8] << 14) | ((uint32_t)d[9] << 7) | d[10];
-    out.size = 0;
-    for (size_t i = kHead; i + 1 < n;) {
-        const uint8_t hi = d[i++];
-        for (int k = 0; k < 7 && i + 1 < n; ++k, ++i) {
-            if (out.size == kMaxPayload) return false;
-            out.payload[out.size++] = (uint8_t)(d[i] | (((hi >> k) & 1) << 7));
-        }
-    }
-    return true;
+    return unpack7(d + kHead, n - kHead - 1, out.payload, kMaxPayload, out.size);
 }
 
 } // namespace crosspad::live
