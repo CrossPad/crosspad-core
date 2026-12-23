@@ -29,7 +29,7 @@ int pump(StateFeed& f, BoardModel& m, uint32_t ms)
 void putAll(StateFeed& f, const Transport& t = {})
 {
     f.put(t, 0); f.put(Song{}, 0); f.put(Kit{}, 0); f.put(Work{}, 0);
-    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0); f.put(Place{}, 0); f.put(Sockets{}, 0);
+    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0); f.put(Place{}, 0); f.put(Sockets{}, 0); f.put(Apps{}, 0);
 }
 } // namespace
 
@@ -98,6 +98,29 @@ TEST_CASE("live: where an app is comes back as it went, and a longer one is refu
     b[1 + 1 + p.app.size() + 1 + p.under.size() + 1] = Place::kMaxBytes + 1;
     CHECK_FALSE(decode(b, n, back));
     CHECK(back == p);
+}
+
+TEST_CASE("live: the apps a CrossPad offers", "[live]")
+{
+    Apps a;
+    for (const char* n : {"Settings", "Load App from SD", "Pad,Mixer", "", "PadMixer"}) CHECK(a.add(n));
+    CHECK(a.names == "Settings,Load App from SD,PadMixer");
+    CHECK(a.has("Settings")); CHECK(a.has("PadMixer")); CHECK(a.has("Load App from SD"));
+    CHECK_FALSE(a.has("Mixer")); CHECK_FALSE(a.has("Pad")); CHECK_FALSE(a.has("")); CHECK_FALSE(a.has("Settings,Load App from SD"));
+
+    uint8_t p[kMaxPayload], f[kMaxFrame];
+    const size_t n = encode(a, p);
+    Apps back;
+    REQUIRE(decode(p, n, back));
+    CHECK(back.names == a.names);
+    for (size_t i = 0; i < n; ++i) CHECK_FALSE(decode(p, i, back));
+    BoardModel m;
+    REQUIRE(m.apply(f, frame(f, Section::Apps, 0, 1, p, n)));
+    CHECK(m.apps().has("PadMixer"));
+
+    while (a.add("ANameOfTwentyLetters")) {}     // full: whole names only
+    CHECK(a.names.size() <= Apps::kMost);
+    CHECK(encode(a, p) <= kMaxPayload);
 }
 
 TEST_CASE("live: the jacks and microphones of the CrossPad, and one moved here", "[live]")

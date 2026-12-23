@@ -35,6 +35,7 @@ public:
 
     void put(const Place& s, uint32_t tick)  { store(Section::Place, s, tick); }
     void put(const Sockets& s, uint32_t tick) { store(Section::Sockets, s, tick); }
+    void put(const Apps& s, uint32_t tick) { store(Section::Apps, s, tick); }
 
     /// Everything again: a computer has just come, or missed a frame.
     void again();

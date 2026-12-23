@@ -46,6 +46,7 @@ bool BoardModel::apply(const uint8_t* d, size_t n)
             if (ok) placeTick_ = p.tick;
             break;
         case Section::Sockets: ok = decode(p.payload, p.size, sockets_); break;
+        case Section::Apps: ok = decode(p.payload, p.size, apps_); break;
         default: return true;
     }
     if (!ok) { ++stats_.bad; return false; }

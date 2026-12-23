@@ -256,6 +256,45 @@ bool decode(const uint8_t* d, size_t n, Device& out)
     return done(r, s, out);
 }
 
+// ── Apps ────────────────────────────────────────────────────────────────────
+
+bool Apps::add(const char* name)
+{
+    if (!name || !*name || std::strchr(name, ',')) return true;
+    const size_t len = std::strlen(name);
+    if (names.size() + (names.empty() ? 0 : 1) + len > kMost) return false;
+    if (!names.empty()) names += ',';
+    names += name;
+    return true;
+}
+
+bool Apps::has(const char* name) const
+{
+    if (!name || !*name || std::strchr(name, ',')) return false;
+    const size_t len = std::strlen(name);
+    for (size_t at = 0; at < names.size();) {
+        const size_t end = std::min(names.find(',', at), names.size());
+        if (end - at == len && names.compare(at, len, name) == 0) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+size_t encode(const Apps& s, uint8_t* out)
+{
+    static_assert(1 + Apps::kMost <= kMaxPayload, "the names do not fit");
+    Writer w(out);
+    w.text(s.names, Apps::kMost);
+    return w.size();
+}
+bool decode(const uint8_t* d, size_t n, Apps& out)
+{
+    Reader r(d, n);
+    Apps s;
+    s.names = r.text(Apps::kMost);
+    return done(r, s, out);
+}
+
 // ── Place ───────────────────────────────────────────────────────────────────
 
 bool Place::operator==(const Place& o) const

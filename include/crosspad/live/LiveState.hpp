@@ -26,8 +26,8 @@
 
 namespace crosspad::live {
 
-enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device, Place, Sockets };
-constexpr uint8_t kSections = 9;
+enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device, Place, Sockets, Apps };
+constexpr uint8_t kSections = 10;
 
 constexpr uint8_t kStateSub = 0x0C;          ///< F0 7D 1F <sub>
 constexpr size_t  kHead = 11;                ///< F0 .. the tick
@@ -139,6 +139,16 @@ struct Device {
     uint32_t    cardId = 0;        ///< the volume's serial number; 0 unknown
 };
 
+/// What its home screens and its MODE map offer: the registered names, by commas.
+struct Apps {
+    static constexpr size_t kMost = 230;
+    std::string names;
+
+    /// False when there is no room left; the names before it stay whole.
+    bool add(const char* name);
+    bool has(const char* name) const;
+};
+
 /// Which screen is in front and where in it: what a computer that did not see
 /// how it was reached cannot tell. The bytes are the app's own.
 struct Place {
@@ -189,6 +199,7 @@ size_t encode(const Meters& s, uint8_t* out);
 size_t encode(const Device& s, uint8_t* out);
 size_t encode(const Place& s, uint8_t* out);
 size_t encode(const Sockets& s, uint8_t* out);
+size_t encode(const Apps& s, uint8_t* out);
 bool decode(const uint8_t* d, size_t n, Transport& out);
 bool decode(const uint8_t* d, size_t n, Song& out);
 bool decode(const uint8_t* d, size_t n, Kit& out);
@@ -198,6 +209,7 @@ bool decode(const uint8_t* d, size_t n, Meters& out);
 bool decode(const uint8_t* d, size_t n, Device& out);
 bool decode(const uint8_t* d, size_t n, Place& out);
 bool decode(const uint8_t* d, size_t n, Sockets& out);
+bool decode(const uint8_t* d, size_t n, Apps& out);
 
 /// The frame of a payload; its length, at most kMaxFrame.
 size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const uint8_t* payload, size_t n);

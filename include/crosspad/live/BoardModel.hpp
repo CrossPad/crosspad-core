@@ -52,6 +52,7 @@ public:
     Place  place(uint32_t& tick) const;
 
     Sockets sockets() const { return read(sockets_); }
+    Apps apps() const { return read(apps_); }
 
     struct Stats { uint32_t frames = 0, bad = 0, gaps = 0; };
     Stats stats() const { return read(stats_); }
@@ -61,7 +62,7 @@ private:
 
     mutable std::mutex mutex_;
     Clock clock_ = nullptr;
-    Transport transport_; Song song_; Kit kit_; Work work_; Leds leds_; Meters meters_; Device device_; Place place_; Sockets sockets_;
+    Transport transport_; Song song_; Kit kit_; Work work_; Leds leds_; Meters meters_; Device device_; Place place_; Sockets sockets_; Apps apps_;
     uint32_t transportTick_ = 0, placeTick_ = 0;
     uint32_t revision_[kSections] = {};
     int      seq_ = -1;            ///< of the last frame; -1 before one
