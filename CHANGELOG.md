@@ -24,10 +24,24 @@ are described in their `chore: X.Y.Z` commits.
     pattern sequencer and the sample tools as a model of the board shows them,
     so the same apps run on them unchanged. What would change something is
     refused.
+  - `CardWire.hpp`, `CardServer`: the card's files for that computer (SysEx
+    `7D 1F 0E`): listed, read in parts with a CRC, and every change told. A
+    platform calls `written()` / `removed()` where files are closed. No message
+    writes. 50 kB of PSRAM, only while a computer follows.
+  - `writeDraft()`: the open kit's edits, as a file of their own
+    (`/crosspad/.live/kit.json`), for a computer that did not see them made.
   - `setCardReadOnly()`: kits, songs, patterns and their backgrounds write
     nothing to the card. Off unless a program sets it.
+- `IKitManager::writeKitCopy()`, `SongScenes::reread()`,
+  `ISongEngine::clipsCame()`: what a program needs whose card is written by
+  another.
 - `ILedStrip::getPixel()`: the colour last set. Black where a platform does not
   keep it.
+
+### Fixed
+
+- A song's waveform on a read-only card: a take without its `.pk` stopped every
+  waveform behind it.
 
 ## 2.64.0 — 2026-12-22
 
