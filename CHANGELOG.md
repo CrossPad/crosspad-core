@@ -28,10 +28,14 @@ are described in their `chore: X.Y.Z` commits.
     `7D 1F 0E`): listed, read in parts with a CRC, and every change told. A
     platform calls `written()` / `removed()` where files are closed. No message
     writes. 50 kB of PSRAM, only while a computer follows.
+  - `InputWire.hpp`: that computer's pointer, encoder, power button and pads as
+    frames (SysEx `7D 1F 0D`), one an input, each checked where it is read.
   - `writeDraft()`: the open kit's edits, as a file of their own
     (`/crosspad/.live/kit.json`), for a computer that did not see them made.
   - `setCardReadOnly()`: kits, songs, patterns and their backgrounds write
     nothing to the card. Off unless a program sets it.
+- `CrosspadSettings::computerControl` (on): whether a computer that follows this
+  CrossPad may operate it. One for every firmware on the device.
 - `IKitManager::writeKitCopy()`, `SongScenes::reread()`,
   `ISongEngine::clipsCame()`: what a program needs whose card is written by
   another.

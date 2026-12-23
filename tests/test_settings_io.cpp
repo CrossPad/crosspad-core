@@ -75,6 +75,7 @@ TEST_CASE("SettingsIo: full settings round-trip", "[settings][io]") {
     src.AudioEngineEnabled = false;
     src.usbAudioEnabled = true;
     src.usbSerialGuard = false;
+    src.computerControl = false;
     src.Kit = 4;
     src.launcherStyle = LauncherStyle::Grid;
     src.touchSensitivity = TouchSensitivity::High;
@@ -128,6 +129,7 @@ TEST_CASE("SettingsIo: full settings round-trip", "[settings][io]") {
     REQUIRE(dst.AudioEngineEnabled == false);
     REQUIRE(dst.usbAudioEnabled == true);
     REQUIRE(dst.usbSerialGuard == false);
+    REQUIRE(dst.computerControl == false);
     REQUIRE(dst.Kit == 4);
 }
 

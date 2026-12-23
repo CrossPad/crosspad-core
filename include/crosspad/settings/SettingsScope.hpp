@@ -14,6 +14,7 @@ struct SharedSettingsSnapshot {
     uint8_t LCDbrightness;
     bool usbAudioEnabled;
     bool usbSerialGuard;
+    bool computerControl;
     bool enableBLE;
     decltype(AudioEngineSettings::sampleRate) sampleRate;
     uint8_t midiClockSource;     // the rig the device sits in, not the firmware
