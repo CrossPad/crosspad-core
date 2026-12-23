@@ -26,8 +26,8 @@
 
 namespace crosspad::live {
 
-enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device, Place };
-constexpr uint8_t kSections = 8;
+enum class Section : uint8_t { Transport = 1, Song, Kit, Work, Leds, Meters, Device, Place, Sockets };
+constexpr uint8_t kSections = 9;
 
 constexpr uint8_t kStateSub = 0x0C;          ///< F0 7D 1F <sub>
 constexpr size_t  kHead = 11;                ///< F0 .. the tick
@@ -152,6 +152,29 @@ struct Place {
     bool operator==(const Place& o) const;
     bool operator!=(const Place& o) const { return !(*this == o); }
 };
+/// The board's own jacks, speakers and microphones, as IOutputLevels, IInputGain and IInputPairs have
+/// them: the simulator's are others.
+struct Sockets {
+    static constexpr size_t kOutputs = 4, kInputs = 4, kSources = 2, kPairs = 4, kCodecs = 2, kName = 11;
+    struct Output {
+        std::string name, bus;         ///< "Phones", and the mixer output it hears
+        uint8_t level = 0;             ///< 0..100
+        bool    muted = false;
+    };
+    struct Input {
+        std::string channel;           ///< the mixer channel it feeds
+        int8_t  gain = 0, min = 0, max = 0;    ///< in steps
+        bool    connected = true;
+        uint8_t source = 0, sources = 0;
+        std::string sourceName[kSources]; ///< their names
+    };
+    uint8_t outputs = 0, inputs = 0, pairs = 0, pair = 0;
+    float   stepDb = 1.0f, maxDb = 0.0f;
+    Output  out[kOutputs];
+    Input   in[kInputs];
+    std::string pairName[kPairs];
+    std::string onCodec[kCodecs];      ///< the input each converter hears
+};
 enum class UsbProfile : uint8_t { Unknown = 0, MidiSerial, MidiAudio };
 
 /* Payloads: a section's version byte, then its fields. encode() returns the
@@ -165,6 +188,7 @@ size_t encode(const Leds& s, uint8_t* out);
 size_t encode(const Meters& s, uint8_t* out);
 size_t encode(const Device& s, uint8_t* out);
 size_t encode(const Place& s, uint8_t* out);
+size_t encode(const Sockets& s, uint8_t* out);
 bool decode(const uint8_t* d, size_t n, Transport& out);
 bool decode(const uint8_t* d, size_t n, Song& out);
 bool decode(const uint8_t* d, size_t n, Kit& out);
@@ -173,6 +197,7 @@ bool decode(const uint8_t* d, size_t n, Leds& out);
 bool decode(const uint8_t* d, size_t n, Meters& out);
 bool decode(const uint8_t* d, size_t n, Device& out);
 bool decode(const uint8_t* d, size_t n, Place& out);
+bool decode(const uint8_t* d, size_t n, Sockets& out);
 
 /// The frame of a payload; its length, at most kMaxFrame.
 size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const uint8_t* payload, size_t n);

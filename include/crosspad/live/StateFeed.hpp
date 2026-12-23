@@ -34,6 +34,7 @@ public:
     void put(const Device& s, uint32_t tick) { store(Section::Device, s, tick); }
 
     void put(const Place& s, uint32_t tick)  { store(Section::Place, s, tick); }
+    void put(const Sockets& s, uint32_t tick) { store(Section::Sockets, s, tick); }
 
     /// Everything again: a computer has just come, or missed a frame.
     void again();
@@ -71,6 +72,7 @@ private:
 
 Transport readTransport();
 Song      readSong();
+Sockets   readSockets();
 /// The kit loader is the sampler's: its two facts come from the caller.
 Kit       readKit(bool loading, int progress);
 bool      kitEdited(const KitInfo& kit);

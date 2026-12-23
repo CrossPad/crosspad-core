@@ -3,7 +3,9 @@
 #include <catch2/catch_approx.hpp>
 
 #include "crosspad/live/BoardModel.hpp"
+#include "crosspad/live/LiveSockets.hpp"
 #include "crosspad/live/StateFeed.hpp"
+#include "crosspad/platform/PlatformServices.hpp"
 
 #include <random>
 #include <vector>
@@ -27,7 +29,7 @@ int pump(StateFeed& f, BoardModel& m, uint32_t ms)
 void putAll(StateFeed& f, const Transport& t = {})
 {
     f.put(t, 0); f.put(Song{}, 0); f.put(Kit{}, 0); f.put(Work{}, 0);
-    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0); f.put(Place{}, 0);
+    f.put(Leds{}, 0); f.put(Meters{}, 0); f.put(Device{}, 0); f.put(Place{}, 0); f.put(Sockets{}, 0);
 }
 } // namespace
 
@@ -96,6 +98,50 @@ TEST_CASE("live: where an app is comes back as it went, and a longer one is refu
     b[1 + 1 + p.app.size() + 1 + p.under.size() + 1] = Place::kMaxBytes + 1;
     CHECK_FALSE(decode(b, n, back));
     CHECK(back == p);
+}
+
+TEST_CASE("live: the jacks and microphones of the CrossPad, and one moved here", "[live]")
+{
+    Sockets s;
+    s.outputs = 3; s.inputs = 3; s.pairs = 3; s.pair = 1; s.stepDb = 3.0f; s.maxDb = 48.0f;
+    s.out[0] = {"Speakers", "Out 1/2", 16, true}; s.out[1] = {"Phones", "Out 1/2", 70, false}; s.out[2] = {"Line out", "Out 3/4", 100, false};
+    s.in[0].channel = "IN1"; s.in[0].gain = 8; s.in[0].max = 16;
+    s.in[1].channel = "IN2"; s.in[1].min = -8; s.in[1].max = 8; s.in[1].connected = false;
+    s.in[2].channel = "IN3"; s.in[2].sources = 2; s.in[2].source = 1; s.in[2].sourceName[0] = "Line 1"; s.in[2].sourceName[1] = "Line 2";
+    s.pairName[0] = "Mic + 1/2"; s.pairName[1] = "Mic + 3/4"; s.pairName[2] = "1/2 + 3/4";
+    s.onCodec[0] = "Mic"; s.onCodec[1] = "Line 3/4";
+    uint8_t p[kMaxPayload], f[kMaxFrame];
+    const size_t n = encode(s, p);
+    CHECK(n < kMaxPayload);
+    Sockets back;
+    REQUIRE(decode(p, n, back));
+    for (size_t i = 0; i < n; ++i) CHECK_FALSE(decode(p, i, back));
+
+    BoardModel m;
+    LiveSockets live(m);
+    auto& ps = crosspad::getPlatformServices();
+    CHECK_FALSE(live.follow(10));
+    CHECK(ps.outputLevels == nullptr);
+    REQUIRE(m.apply(f, frame(f, Section::Sockets, 0, 1, p, n)));
+    CHECK(live.follow(20));
+    REQUIRE(ps.outputLevels); REQUIRE(ps.inputGain); REQUIRE(ps.inputPairs);
+    CHECK(std::string(ps.outputLevels->name(1)) == "Phones"); CHECK(ps.outputLevels->level(1) == 70); CHECK(ps.outputLevels->muted(0));
+    CHECK(ps.outputLevels->level(3) == 0); CHECK(ps.outputLevels->level(-1) == 0);
+    CHECK(ps.inputGain->gainDb(0) == Approx(24.0f)); CHECK(ps.inputGain->minDbOf(1) == Approx(-24.0f));
+    CHECK(ps.inputGain->source(2) == 1); CHECK(std::string(ps.inputGain->sourceName(2, 0)) == "Line 1");
+    CHECK_FALSE(ps.inputPairs->isConnected("IN2")); CHECK(ps.inputPairs->isConnected("Sampler"));
+    CHECK(std::string(ps.inputPairs->pairName(ps.inputPairs->pair())) == "Mic + 3/4");
+    CHECK(std::string(ps.inputPairs->inputOn(1)) == "Line 3/4"); CHECK(ps.inputPairs->inputOn(2) == nullptr);
+
+    /* a fader dragged here: the state that left before it does not put it back */
+    CHECK(ps.outputLevels->setLevel(1, 130));
+    CHECK(ps.outputLevels->level(1) == 100);
+    REQUIRE(m.apply(f, frame(f, Section::Sockets, 1, 2, p, n)));
+    CHECK_FALSE(live.follow(30));
+    CHECK(ps.outputLevels->level(1) == 100);
+    CHECK_FALSE(live.follow(1000));                // the same sockets
+    CHECK(ps.outputLevels->level(1) == 70);        // ... and what the CrossPad says
+    ps.outputLevels = nullptr; ps.inputGain = nullptr; ps.inputPairs = nullptr;
 }
 
 TEST_CASE("live: a section of a newer firmware is passed over, without a gap", "[live]")

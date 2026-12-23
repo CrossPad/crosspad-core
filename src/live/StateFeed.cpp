@@ -2,6 +2,9 @@
 #include "crosspad/live/StateFeed.hpp"
 #include "crosspad/live/ReadOnly.hpp"
 
+#include "crosspad/audio/IInputGain.hpp"
+#include "crosspad/audio/IInputPairs.hpp"
+#include "crosspad/audio/IOutputLevels.hpp"
 #include "crosspad/kit/IKitManager.hpp"
 #include "crosspad/platform/PlatformServices.hpp"
 #include "crosspad/sampletools/ISampleTools.hpp"
@@ -10,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 namespace crosspad::live {
@@ -192,6 +196,45 @@ Kit readKit(bool loading, int progress)
         }
     }
     return k;
+}
+
+/// @p db in steps, as the wire has it.
+static int8_t steps(float db, float step) { return (int8_t)std::clamp((int)std::lround(db / step), -127, 127); }
+
+Sockets readSockets()
+{
+    Sockets s;
+    const auto& ps = getPlatformServices();
+    if (const IOutputLevels* ol = ps.outputLevels) {
+        s.outputs = (uint8_t)std::clamp(ol->outputs(), 0, (int)Sockets::kOutputs);
+        for (int i = 0; i < s.outputs; ++i)
+            s.out[i] = {ol->name(i), ol->mixerOutput(i), (uint8_t)std::clamp(ol->level(i), 0, 100), ol->muted(i)};
+    }
+    const IInputPairs* pairs = ps.inputPairs;
+    if (const IInputGain* g = ps.inputGain) {
+        s.stepDb = g->stepDb() >= 0.01f ? g->stepDb() : 1.0f;
+        s.maxDb = g->maxDb();
+        s.inputs = (uint8_t)std::clamp(g->inputs(), 0, (int)Sockets::kInputs);
+        for (int i = 0; i < s.inputs; ++i) {
+            auto& in = s.in[i];
+            in.channel = g->channelName(i);
+            in.gain = steps(g->gainDb(i), s.stepDb);
+            in.min = steps(g->minDbOf(i), s.stepDb);
+            in.max = steps(g->maxDbOf(i), s.stepDb);
+            in.connected = !pairs || pairs->isConnected(in.channel.c_str());
+            in.sources = (uint8_t)std::clamp(g->sources(i), 0, (int)Sockets::kSources);
+            in.source = in.sources ? (uint8_t)std::clamp(g->source(i), 0, in.sources - 1) : 0;
+            for (int k = 0; k < in.sources; ++k) in.sourceName[k] = g->sourceName(i, k);
+        }
+    }
+    if (pairs) {
+        s.pairs = (uint8_t)std::clamp(pairs->pairs(), 0, (int)Sockets::kPairs);
+        s.pair = s.pairs ? (uint8_t)std::clamp(pairs->pair(), 0, s.pairs - 1) : 0;
+        for (int i = 0; i < s.pairs; ++i) s.pairName[i] = pairs->pairName(i);
+        for (size_t c = 0; c < Sockets::kCodecs; ++c)
+            if (const char* n = pairs->inputOn((int)c)) s.onCodec[c] = n;
+    }
+    return s;
 }
 
 Work readWork(const char* cardRoot)

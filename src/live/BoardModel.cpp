@@ -45,6 +45,7 @@ bool BoardModel::apply(const uint8_t* d, size_t n)
             ok = decode(p.payload, p.size, place_);
             if (ok) placeTick_ = p.tick;
             break;
+        case Section::Sockets: ok = decode(p.payload, p.size, sockets_); break;
         default: return true;
     }
     if (!ok) { ++stats_.bad; return false; }
@@ -64,7 +65,7 @@ bool BoardModel::takeGap()
 void BoardModel::reset()
 {
     std::lock_guard<std::mutex> l(mutex_);
-    transport_ = {}; song_ = {}; kit_ = {}; work_ = {}; leds_ = {}; meters_ = {}; device_ = {}; place_ = {};
+    transport_ = {}; song_ = {}; kit_ = {}; work_ = {}; leds_ = {}; meters_ = {}; device_ = {}; place_ = {}; sockets_ = {};
     std::fill(std::begin(revision_), std::end(revision_), 0u);
     seq_ = -1;
     gap_ = false;

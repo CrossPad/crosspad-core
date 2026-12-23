@@ -283,6 +283,52 @@ bool decode(const uint8_t* d, size_t n, Place& out)
     return done(r, s, out);
 }
 
+// ── Sockets ─────────────────────────────────────────────────────────────────
+
+size_t encode(const Sockets& s, uint8_t* out)
+{
+    using K = Sockets;
+    Writer w(out);
+    w.u8(s.outputs);
+    for (size_t i = 0; i < s.outputs && i < K::kOutputs; ++i) {
+        const auto& o = s.out[i];
+        w.text(o.name, K::kName); w.text(o.bus, K::kName); w.u8(o.level); w.flag(o.muted);
+    }
+    w.u8(s.inputs); w.f32(s.stepDb); w.f32(s.maxDb);
+    for (size_t i = 0; i < s.inputs && i < K::kInputs; ++i) {
+        const auto& in = s.in[i];
+        w.text(in.channel, K::kName); w.u8((uint8_t)in.gain); w.u8((uint8_t)in.min); w.u8((uint8_t)in.max);
+        w.flag(in.connected); w.u8(in.source); w.u8(in.sources);
+        for (size_t k = 0; k < in.sources && k < K::kSources; ++k) w.text(in.sourceName[k], K::kName);
+    }
+    w.u8(s.pairs); w.u8(s.pair);
+    for (size_t i = 0; i < s.pairs && i < K::kPairs; ++i) w.text(s.pairName[i], K::kName);
+    for (const auto& c : s.onCodec) w.text(c, K::kName);
+    return w.size();
+}
+bool decode(const uint8_t* d, size_t n, Sockets& out)
+{
+    using K = Sockets;
+    Reader r(d, n);
+    K s;
+    s.outputs = r.below(K::kOutputs + 1);
+    for (size_t i = 0; r.ok() && i < s.outputs; ++i) {
+        auto& o = s.out[i];
+        o.name = r.text(K::kName); o.bus = r.text(K::kName); o.level = r.below(101); o.muted = r.flag();
+    }
+    s.inputs = r.below(K::kInputs + 1); s.stepDb = r.f32(0.01f, 48.0f); s.maxDb = r.f32(-200.0f, 200.0f);
+    for (size_t i = 0; r.ok() && i < s.inputs; ++i) {
+        auto& in = s.in[i];
+        in.channel = r.text(K::kName); in.gain = (int8_t)r.u8(); in.min = (int8_t)r.u8(); in.max = (int8_t)r.u8();
+        in.connected = r.flag(); in.source = r.below(K::kSources); in.sources = r.below(K::kSources + 1);
+        for (size_t k = 0; r.ok() && k < in.sources; ++k) in.sourceName[k] = r.text(K::kName);
+    }
+    s.pairs = r.below(K::kPairs + 1); s.pair = r.below(K::kPairs);
+    for (size_t i = 0; r.ok() && i < s.pairs; ++i) s.pairName[i] = r.text(K::kName);
+    for (auto& c : s.onCodec) c = r.text(K::kName);
+    return done(r, s, out);
+}
+
 // ── Frames ──────────────────────────────────────────────────────────────────
 
 size_t frame(uint8_t* out, Section section, unsigned seq, uint32_t tick, const uint8_t* payload, size_t n)
