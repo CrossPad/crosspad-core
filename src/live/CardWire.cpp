@@ -23,10 +23,18 @@ bool usable(const std::string& s)
     return true;
 }
 
+/// The card's file system does not tell "Backup" from "BACKUP": neither do the names left out.
+bool same(const char* a, const char* b, size_t n)
+{
+    auto low = [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; };
+    for (size_t i = 0; i < n; ++i) if (low(a[i]) != low(b[i])) return false;
+    return true;
+}
+bool is(const std::string& s, const char* name) { return s.size() == std::strlen(name) && same(s.data(), name, s.size()); }
 bool ends(const std::string& s, const char* with)
 {
     const size_t n = std::strlen(with);
-    return s.size() >= n && s.compare(s.size() - n, n, with) == 0;
+    return s.size() >= n && same(s.data() + s.size() - n, with, n);
 }
 
 } // namespace
@@ -39,13 +47,13 @@ bool cardMirrored(const std::string& path)
     for (size_t at = 1, i = 0; at <= path.size(); ++i) {
         const size_t e = std::min(path.find('/', at), path.size());
         const std::string part = path.substr(at, e - at);
-        for (const char* n : kNot) if (part == n) return false;
+        for (const char* n : kNot) if (is(part, n)) return false;
         if (part.back() == '.' || part.back() == ' ') return false;    // Windows would drop them
         if (i == 0) first = part;
         if (i == 1) second = part;
         at = e + 1;
     }
-    if (first == "crosspad" ? second == "firmware" || second == "screen.bmp" : first != "SONGS") return false;
+    if (first == "crosspad" ? is(second, "firmware") || is(second, "screen.bmp") : first != "SONGS") return false;
     return !ends(path, ".part") && !ends(path, ".tmp") && !ends(path, ".bak");
 }
 
@@ -158,7 +166,8 @@ bool decodeEntry(const uint8_t* d, size_t n, size_t& at, CardEntry& e)
     const size_t len = d[i++];
     if (i + len > n) return false;
     r.name.assign(reinterpret_cast<const char*>(d + i), len);
-    if (r.folder ? !cardMirrored(r.name) : r.name.empty() || r.name.find('/') != std::string::npos) return false;
+    // A name is one part of a path, and as good as a path has to be.
+    if (r.folder ? !cardMirrored(r.name) : r.name.find('/') != std::string::npos || !cardMirrored("/SONGS/" + r.name)) return false;
     at = i + len;
     e = std::move(r);
     return true;

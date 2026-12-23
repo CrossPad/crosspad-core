@@ -8,6 +8,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace crosspad::live;
@@ -99,9 +100,28 @@ TEST_CASE("card: what is mirrored", "[live]")
         CHECK(cardMirrored(p));
     for (const char* p : {"", "/", "crosspad/x", "/other/x", "/crosspad/../x", "/crosspad//x", "/crosspad/x/", "/crosspad/./x", "/crosspad/firmware/a",
                           "/crosspad/screen.bmp", "/SONGS/a/.freeze/x.wav", "/SONGS/.bake/x.wav", "/SONGS/a/Backup/song.json", "/SONGS/a/song.json.tmp",
-                          "/crosspad/a\\b", "/crosspad/C:x", "/crosspad/a\nb", "/crosspad/\xFF", "/crosspad/x. ", "/crosspad/x."})
+                          "/crosspad/a\\b", "/crosspad/C:x", "/crosspad/a\nb", "/crosspad/\xFF", "/crosspad/x. ", "/crosspad/x.",
+                          "/crosspad/Firmware/a", "/crosspad/SCREEN.BMP", "/SONGS/a/BACKUP/x", "/SONGS/a/.Freeze/x", "/SONGS/a/x.TMP"})
         CHECK_FALSE(cardMirrored(p));
     CHECK_FALSE(cardMirrored("/crosspad/" + std::string(kCardPath, 'a')));
+}
+
+TEST_CASE("card: a file's name in a list is as strict as a path", "[live]")
+{
+    for (const char* name : {"kit.json", "Żółty.wav", "..x"}) {
+        uint8_t p[kCardPayload];
+        size_t n = 0, at = 0;
+        CardEntry e;
+        REQUIRE(encodeEntry(p, n, sizeof p, {false, name, 1, 2}));
+        CHECK(decodeEntry(p, n, at, e));
+    }
+    for (const char* name : {"", ".", "..", "..\\..\\x", "C:x", "a/b", "/etc/x", "a\nb", "x.", "x ", "x.part", "\xFF"}) {
+        uint8_t p[kCardPayload];
+        size_t n = 0, at = 0;
+        CardEntry e;
+        REQUIRE(encodeEntry(p, n, sizeof p, {false, name, 1, 2}));
+        CHECK_FALSE(decodeEntry(p, n, at, e));
+    }
 }
 
 TEST_CASE("card: every mirrored file is listed, a folder too long for a frame included", "[live]")
@@ -183,6 +203,16 @@ TEST_CASE("card: what is written is told of, once, and before the bytes of a fil
     CHECK(change == CardChange::Removed);
     CHECK(w.got[2].message == CardMessage::Data);
 
+    // Written, gone with its folder, and written again: the last word is the last.
+    w.got.clear();
+    w.server.written(c.at("/SONGS/b/song.json").c_str(), 1);
+    w.server.removed(c.at("/SONGS/b").c_str());
+    w.server.written(c.at("/SONGS/b/song.json").c_str(), 2);
+    w.pump();
+    REQUIRE(w.got.size() == 3);
+    REQUIRE(decodeChange(w.got[2].payload, w.got[2].size, change, size, path));
+    CHECK((change == CardChange::Written && size == 2));
+
     for (int i = 0; i < 100; ++i) w.server.written(c.at("/SONGS/a/" + std::to_string(i)).c_str(), 1);
     w.got.clear();
     w.pump();
@@ -218,6 +248,29 @@ TEST_CASE("card: nothing is kept once no computer follows", "[live]")
     w.server.written(c.at("/SONGS/a/x.wav").c_str(), 1);
     REQUIRE(w.server.start());                   // and again
     CHECK(w.list().size() == 1);
+}
+
+TEST_CASE("card: a computer comes and goes while the worker works", "[live]")
+{
+    Card c;
+    for (int k = 0; k < 30; ++k) c.put("/SONGS/s" + std::to_string(k) + "/song.json", std::string(3000, 'x'));
+    CardServer server(c.root.string().c_str(), [] { std::this_thread::yield(); });
+    std::atomic<bool> end{false};
+    std::thread worker([&] { while (!end) if (!server.work()) std::this_thread::yield(); });
+    std::thread port([&] { uint8_t b[kCardFrame]; while (!end) if (!server.next(b)) std::this_thread::yield(); });
+    for (int i = 0; i < 3000; ++i) {
+        uint8_t p[kCardPayload], b[kCardFrame];
+        REQUIRE(server.start());
+        server.onFrame(b, cardFrame(b, CardMessage::List, 1, p, 0));
+        server.onFrame(b, cardFrame(b, CardMessage::Get, 2, p, encodeGet(p, 0, 9000, "/SONGS/s3/song.json")));
+        server.written(c.at("/SONGS/s1/song.json").c_str(), 1);
+        if (i % 3) std::this_thread::yield();
+        server.stop();
+        if (i % 2) std::this_thread::yield();
+    }
+    end = true;
+    worker.join();
+    port.join();
 }
 
 TEST_CASE("card: rubbish is no question and no answer", "[live]")

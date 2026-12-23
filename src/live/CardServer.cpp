@@ -40,6 +40,7 @@ bool CardServer::start()
         filling_ = lost_ = false;
         full_[0] = full_[1] = false;
     }
+    if (!on()) asks_ = notes_ = 0;       // of a computer before this one, and not let go of yet
     on_.store(true);
     return true;
 }
@@ -47,8 +48,10 @@ bool CardServer::start()
 void CardServer::release()
 {
     std::lock_guard<std::mutex> l(mutex_);
+    if (on()) return;                    // start() came first
     std::free(m_);
     m_ = nullptr;
+    asks_ = notes_ = 0;
 }
 
 void CardServer::note(CardChange change, const char* path, uint32_t size)
@@ -58,10 +61,11 @@ void CardServer::note(CardChange change, const char* path, uint32_t size)
     if (!cardMirrored(path)) return;
     std::lock_guard<std::mutex> l(mutex_);
     if (!m_) return;
-    // The same file again before it was told of: once is enough.
-    for (size_t i = 0; i < notes_; ++i) {
+    // The same file again before it was told of: once is enough, but behind a folder's going.
+    for (size_t i = notes_; i-- > 0 && change == CardChange::Written;) {
         Note& n = m_->note[(noteAt_ + i) % kNotes];
-        if (std::strcmp(n.path, path) == 0) { n.change = change; n.size = size; return; }
+        if (n.change != CardChange::Written) break;
+        if (std::strcmp(n.path, path) == 0) { n.size = size; return; }
     }
     if (notes_ == kNotes) { lost_ = true; notes_ = 0; return; }
     Note& n = m_->note[(noteAt_ + notes_++) % kNotes];
@@ -216,7 +220,7 @@ void CardServer::read(const Ask& a, bool send)
 bool CardServer::take(Ask& a, bool getsOnly)
 {
     std::lock_guard<std::mutex> l(mutex_);
-    if (!asks_ || (getsOnly && m_->ask[askAt_].message != CardMessage::Get)) return false;
+    if (!m_ || !asks_ || (getsOnly && m_->ask[askAt_].message != CardMessage::Get)) return false;
     a = m_->ask[askAt_];
     askAt_ = (askAt_ + 1) % kAsks;
     --asks_;
@@ -232,10 +236,7 @@ void CardServer::gets()
 
 bool CardServer::work()
 {
-    if (!on()) {
-        if (m_) release();
-        return false;
-    }
+    if (!on()) release();
     Ask a;
     if (!take(a, false)) return false;
     if (a.message == CardMessage::List) list(a);

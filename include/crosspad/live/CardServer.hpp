@@ -26,7 +26,7 @@ class CardServer {
 public:
     /// @p root the card's mount point. @p wait gives the other tasks a moment, on the worker's.
     CardServer(const char* root, void (*wait)()) : root_(root), wait_(wait) {}
-    ~CardServer() { release(); }
+    ~CardServer() { stop(); release(); }
     CardServer(const CardServer&) = delete;
     CardServer& operator=(const CardServer&) = delete;
 
@@ -73,7 +73,7 @@ private:
     };
 
     void note(CardChange change, const char* path, uint32_t size);
-    void release();
+    void release();                    ///< the memory, unless a computer follows (again)
     Block* fresh();                    ///< the next block to fill; waits for next() to have sent it. Null: stopped
     void hand();                       ///< ... and it is full
     bool put(CardMessage m, unsigned id, const uint8_t* payload, size_t n);
