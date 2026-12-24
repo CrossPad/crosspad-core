@@ -40,7 +40,10 @@ bool CardServer::start()
         filling_ = lost_ = false;
         full_[0] = full_[1] = false;
     }
-    if (!on()) asks_ = notes_ = 0;       // of a computer before this one, and not let go of yet
+    if (!on()) {                         // of a computer before this one, and not let go of yet
+        asks_ = notes_ = 0;
+        ++came_;
+    }
     on_.store(true);
     return true;
 }
@@ -94,9 +97,10 @@ void CardServer::onFrame(const uint8_t* d, size_t n)
 
 CardServer::Block* CardServer::fresh()
 {
-    while (full_[fill_].load(std::memory_order_acquire)) {
-        if (!on()) return nullptr;
-        wait_();
+    for (;;) {
+        if (!wanted()) return nullptr;
+        if (!full_[fill_].load(std::memory_order_acquire)) break;
+        wait_();                                 // it may stop(): nobody takes what is full
     }
     Block* b = &m_->block[fill_];
     if (!filling_) { b->data = false; b->size = 0; filling_ = true; }
@@ -157,7 +161,7 @@ void CardServer::list(const Ask& a)
         flush();
         ++all.size;
     }
-    while (top && on()) {
+    while (top && wanted()) {
         size_t from = --top;
         while (from && m_->folders[from - 1]) --from;
         const std::string folder(m_->folders + from);
@@ -170,22 +174,22 @@ void CardServer::list(const Ask& a)
         if (!encodeEntry(page, used, sizeof page, head)) { flush(); encodeEntry(page, used, sizeof page, head); }
         const bool whole = fs.forEach(root_ + folder, [&](const char* name, bool isDir) {
             const std::string path = folder + "/" + name;
-            if (!cardMirrored(path)) return on();
-            if (isDir) { push(path); return on(); }
+            if (!cardMirrored(path)) return wanted();
+            if (isDir) { push(path); return wanted(); }
             FileStat st;
             const FsStat f = fs.stat((root_ + path).c_str(), &st);
             if (f == FsStat::Failed) all.status = CardStatus::Failed;
-            if (f != FsStat::Found || st.isDir) return on();
+            if (f != FsStat::Found || st.isDir) return wanted();
             const CardEntry e{false, name, (uint32_t)st.size, (uint32_t)st.modified};
             if (!encodeEntry(page, used, sizeof page, e)) {
                 flush();                         // the folder's name once more, in a new frame
                 if (!encodeEntry(page, used, sizeof page, head) || !encodeEntry(page, used, sizeof page, e)) {
                     flush();
-                    return on();                 // both do not fit in one frame: such a path is left out
+                    return wanted();                 // both do not fit in one frame: such a path is left out
                 }
             }
             ++all.size;
-            return on();
+            return wanted();
         });
         if (!whole) all.status = CardStatus::Failed;
         gets();
@@ -207,7 +211,7 @@ void CardServer::read(const Ask& a, bool send)
     r.modified = (uint32_t)st.modified;
     uint32_t left = send ? std::min(a.length, r.size > a.offset ? r.size - a.offset : 0) : r.size, at = send ? a.offset : 0;
     if (at && !fs.seek(fd, at)) r.status = CardStatus::Failed;
-    while (left && r.status == CardStatus::Ok) {
+    while (left && r.status == CardStatus::Ok && wanted()) {
         hand();                                  // whole payloads before this: out with them
         Block* b = fresh();
         if (!b) break;
@@ -240,16 +244,29 @@ bool CardServer::take(Ask& a, bool getsOnly)
     return true;
 }
 
+/* A computer came after one that left: what was read for that one is not sent to this one. */
+void CardServer::renew()
+{
+    std::lock_guard<std::mutex> l(mutex_);
+    if (heard_ == came_) return;
+    heard_ = came_;
+    fill_ = send_ = 0;
+    at_ = 0;
+    filling_ = false;
+    full_[0] = full_[1] = false;
+}
+
 /* A list or a long file's CRC takes seconds: what the screen needs goes between. */
 void CardServer::gets()
 {
     Ask a;
-    while (on() && take(a, true)) read(a, true);
+    while (wanted() && take(a, true)) read(a, true);
 }
 
 bool CardServer::work()
 {
     if (!on()) release();
+    else renew();
     Ask a;
     if (!take(a, false)) return false;
     if (a.message == CardMessage::List) list(a);
@@ -276,7 +293,7 @@ size_t CardServer::next(uint8_t* out)
         --notes_;
         return cardFrame(out, CardMessage::Changed, 0, p, size);
     }
-    if (!full_[send_].load(std::memory_order_acquire)) return 0;
+    if (heard_ != came_ || !full_[send_].load(std::memory_order_acquire)) return 0;
     const Block& b = m_->block[send_];
     size_t frame = 0;
     if (b.data) {

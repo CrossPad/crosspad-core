@@ -24,7 +24,9 @@ namespace crosspad::live {
 
 class CardServer {
 public:
-    /// @p root the card's mount point. @p wait gives the other tasks a moment, on the worker's.
+    /// @p root the card's mount point. @p wait gives the other tasks a moment, on the worker's:
+    /// it is called for as long as next() has not sent what was read, so it is where the
+    /// platform calls stop() once no computer follows. Nothing else ends that wait.
     /// @p help the file given as kCardHelp; "" none.
     CardServer(const char* root, void (*wait)(), const char* help = "") : root_(root), help_(help), wait_(wait) {}
     ~CardServer() { stop(); release(); }
@@ -75,7 +77,10 @@ private:
 
     void note(CardChange change, const char* path, uint32_t size);
     void release();                    ///< the memory, unless a computer follows (again)
-    Block* fresh();                    ///< the next block to fill; waits for next() to have sent it. Null: stopped
+    void renew();                      ///< the worker's, between two asks: the blocks, empty for a computer that came
+    /// The worker's: the computer it works for still follows.
+    bool wanted() const { return on() && heard_ == came_.load(); }
+    Block* fresh();                    ///< the next block to fill; waits for next() to have sent it. Null: not wanted()
     void hand();                       ///< ... and it is full
     bool put(CardMessage m, unsigned id, const uint8_t* payload, size_t n);
     void done(unsigned id, const CardDone& d);
@@ -87,6 +92,8 @@ private:
     const std::string root_, help_;
     void (*const wait_)();
     std::atomic<bool> on_{false};
+    std::atomic<unsigned> came_{0};    ///< computers so far
+    unsigned heard_ = 0;               ///< ... and the one the blocks are for; the worker writes it, under mutex_
     std::mutex mutex_;                 ///< the asks, the notes, and m_ coming and going
     Memory* m_ = nullptr;
     size_t askAt_ = 0, asks_ = 0, noteAt_ = 0, notes_ = 0;
