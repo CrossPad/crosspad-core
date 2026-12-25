@@ -64,8 +64,8 @@ public:
     void handleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure);
 
     // ── Audio-routed MIDI input (STM32 UART / USB MIDI in) ─────────────
-    void handleSampleNoteOn(uint8_t channel, uint8_t note, uint8_t velocity);
-    void handleSampleNoteOff(uint8_t channel, uint8_t note, uint8_t velocity);
+    [[deprecated("no known caller")]] void handleSampleNoteOn(uint8_t channel, uint8_t note, uint8_t velocity);
+    [[deprecated("no known caller")]] void handleSampleNoteOff(uint8_t channel, uint8_t note, uint8_t velocity);
     void handleSampleControlChange(uint8_t channel, uint8_t controller, uint8_t value);
     void handleSampleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure);
     void handleSamplePitchBend(uint8_t channel, int16_t value);

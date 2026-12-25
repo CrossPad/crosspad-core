@@ -91,15 +91,19 @@ TEST_CASE("input path: by default the bus gets a NoteOn and never its NoteOff", 
     CHECK(r.seen.released == 0);
 }
 
-TEST_CASE("input path: under any pad logic no pad event is posted", "[input-path]") {
+TEST_CASE("input path: under any pad logic no pad event is posted, lastPlayerPress() tells", "[input-path]") {
     Rig r;
     r.base(std::make_shared<PressLogic>());
+    const uint32_t before = r.p.padManager.lastPlayerPress();
+    r.p.padManager.handlePadPress(0, 90, EventSource::SequencerCallback);
+    CHECK(r.p.padManager.lastPlayerPress() == before);
     for (uint8_t i = 0; i < 10; ++i) {
         r.p.padManager.handlePadPress(i, 90);
         r.p.padManager.handlePadRelease(i);
     }
     CHECK(r.seen.pressed == 0);
     CHECK(r.seen.on == 0);
+    CHECK(r.p.padManager.lastPlayerPress() != before);
 }
 
 TEST_CASE("input path: a press without pressure lights by its velocity", "[input-path][led]") {

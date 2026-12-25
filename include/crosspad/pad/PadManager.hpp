@@ -49,11 +49,11 @@ public:
 
     /// While suppressed, pad presses and touches are ignored; releases still
     /// go through.
-    void setInputSuppressed(bool suppressed) { inputSuppressed_ = suppressed; }
+    [[deprecated("no known caller")]] void setInputSuppressed(bool suppressed) { inputSuppressed_ = suppressed; }
     /// Whether pad presses are being ignored (setInputSuppressed()).
     bool isInputSuppressed() const { return inputSuppressed_; }
     /// Release every pad that is held, as handlePadRelease() would.
-    void allNotesOff();
+    [[deprecated("no known caller")]] void allNotesOff();
 
     // ── Pad input (fed by the platform) ─────────────────────────────────
     /// A pad press (padIdx 0-15, velocity 0-127). The active pad logic gets
@@ -120,7 +120,7 @@ public:
     /// onPadPan() only: no LED, no MIDI.
     void notifyPadPan(uint8_t padIdx, int8_t pan);
     /// The last pan notifyPadPan() delivered for @p padIdx; 0 when centred.
-    int8_t getPadPan(uint8_t padIdx);
+    [[deprecated("no known caller")]] int8_t getPadPan(uint8_t padIdx);
 
     // ── LED state without dispatch ──────────────────────────────────────
     /// Mark the pad as held and light it, without pad logic, MIDI or bus
@@ -130,7 +130,7 @@ public:
     /// bus events. @p fromSampler is ignored.
     void notifyNoteOff(uint8_t padIdx, bool fromSampler = false);
     /// Mark the pad as playing (a sample sounding on it) or not, and repaint.
-    void notifySamplePlay(uint8_t padIdx, bool isPlaying);
+    [[deprecated("no known caller")]] void notifySamplePlay(uint8_t padIdx, bool isPlaying);
 
     // ── MIDI input ──────────────────────────────────────────────────────
     /// An incoming Note On lights the pad mapped to @p note; velocity 0 is
@@ -146,7 +146,7 @@ public:
     void handleSamplePlay(uint8_t padIdx, bool isPlaying, uint8_t wavIdx = 0);
     /// Start or stop the pad's note through the event bus: posts a Note On
     /// when the pad is not playing, a Note Off when it is.
-    void togglePadPlay(uint8_t padIdx);
+    [[deprecated("no known caller")]] void togglePadPlay(uint8_t padIdx);
 
     // ── Pad state ───────────────────────────────────────────────────────
     /// Whether the pad is held now.
@@ -202,16 +202,16 @@ public:
     /// Null lets go of them; the notes stay.
     void loadPadConfig(Pad* pads, uint8_t count);
     /// Set the MIDI note the pad plays.
-    void setPadNote(uint8_t padIdx, uint8_t note);
+    [[deprecated("no known caller")]] void setPadNote(uint8_t padIdx, uint8_t note);
     /// The MIDI note the pad plays.
     uint8_t getPadNote(uint8_t padIdx);
     /// Set note @p chordIdx (0-7) of the pad's chord.
-    void setChordNote(uint8_t padIdx, uint8_t chordIdx, int8_t note);
+    [[deprecated("no known caller")]] void setChordNote(uint8_t padIdx, uint8_t chordIdx, int8_t note);
     /// Note @p chordIdx (0-7) of the pad's chord; -1 when an index is out of
     /// range.
-    int8_t getChordNote(uint8_t padIdx, uint8_t chordIdx);
+    [[deprecated("no known caller")]] int8_t getChordNote(uint8_t padIdx, uint8_t chordIdx);
     /// Set the MIDI channel the pad sends on (0-based, 0-15).
-    void setPadChannel(uint8_t padIdx, uint8_t channel);
+    [[deprecated("no known caller")]] void setPadChannel(uint8_t padIdx, uint8_t channel);
     /// The MIDI channel the pad sends on (0-based).
     uint8_t getPadChannel(uint8_t padIdx);
 
@@ -224,7 +224,7 @@ public:
     uint8_t getPadForMidiNote(uint8_t note);
 
     /// Named callbacks to run when the pad colours need repainting.
-    RGBCallbackManager& getRGBCallbackManager() { return rgbCallbackManager_; }
+    [[deprecated("no known caller")]] RGBCallbackManager& getRGBCallbackManager() { return rgbCallbackManager_; }
 
     // ── Pad logic ───────────────────────────────────────────────────────
     /// Register @p handler under @p appName, replacing any handler already

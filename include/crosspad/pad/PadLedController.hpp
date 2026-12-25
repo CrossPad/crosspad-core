@@ -109,7 +109,7 @@ public:
     // ── Modes ───────────────────────────────────────────────────────────
     /// Record the animation mode; KeypadAnimationMode::NONE also calls
     /// stopAnimation(). Animations themselves run in PadAnimator.
-    void setAnimationMode(KeypadAnimationMode mode);
+    [[deprecated("no known caller")]] void setAnimationMode(KeypadAnimationMode mode);
     /// How the pads light when pressed (see KeypadFeedbackMode).
     void setFeedbackMode(KeypadFeedbackMode mode);
     /// The current feedback mode.
@@ -134,12 +134,12 @@ public:
 
     // ── Callbacks ───────────────────────────────────────────────────────
     /// Called on every pad press and release (notifyNoteOn()/notifyNoteOff()).
-    void setNoteOnCallback(KeypadNoteOnCallback callback);
+    [[deprecated("no known caller")]] void setNoteOnCallback(KeypadNoteOnCallback callback);
     /// Called on every pressure change.
-    void setAftertouchCallback(KeypadAftertouchCallback callback);
+    [[deprecated("no known caller")]] void setAftertouchCallback(KeypadAftertouchCallback callback);
     /// Set the per-pad animation-complete callback. Animations run in
     /// PadAnimator; for the end of one, use PadAnimator::setCompletionCallback().
-    void setAnimationCompleteCallback(KeypadAnimationCompleteCallback callback);
+    [[deprecated("no known caller")]] void setAnimationCompleteCallback(KeypadAnimationCompleteCallback callback);
     /// The function that colours every pad in KeypadFeedbackMode::APP_DEFINED.
     void setCustomColorCallback(KeypadCustomColorCallback callback);
 

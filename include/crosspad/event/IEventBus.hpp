@@ -125,11 +125,16 @@ public:
     /// EventType::MotionGesture instead of talking to any IMU driver.
     virtual bool postMotionGesture(MotionGesture gesture, uint8_t orientation = 0, EventSource source = EventSource::Imu) = 0;
 
-    // ── Sync posting (immediate dispatch, for time-critical paths) ──────
+    // ── Not what their names say ────────────────────────────────────────
 
-    /// Dispatch EventType::NoteOn (NoteOnData) at once, on the calling thread.
+    /// EventType::NoteOn (NoteOnData). SyncEventBus and the simulator dispatch
+    /// it at once, on the calling thread; the board's bus queues it like
+    /// postNoteOn(), but never waits: with the queue full the event is lost
+    /// and this returns false. Use postNoteOn().
+    [[deprecated("use postNoteOn()")]]
     virtual bool sendNoteOn(uint8_t channel, uint8_t note, uint8_t velocity, EventSource source = EventSource::System) = 0;
-    /// Dispatch EventType::NoteOff (NoteOffData) at once, on the calling thread.
+    /// EventType::NoteOff (NoteOffData), as sendNoteOn(). Use postNoteOff().
+    [[deprecated("use postNoteOff()")]]
     virtual bool sendNoteOff(uint8_t channel, uint8_t note, EventSource source = EventSource::System) = 0;
 };
 
