@@ -62,10 +62,11 @@ struct Rig {
 
 struct PressLogic : IPadLogicHandler {
     std::function<void(PadManager&, uint8_t, uint8_t)> press;
+    std::function<void(PadManager&, uint8_t)> release;
     void onActivate(PadManager&) override {}
     void onDeactivate(PadManager&) override {}
     void onPadPress(PadManager& pm, uint8_t pad, uint8_t velocity) override { if (press) press(pm, pad, velocity); }
-    void onPadRelease(PadManager&, uint8_t) override {}
+    void onPadRelease(PadManager& pm, uint8_t pad) override { if (release) release(pm, pad); }
     void onPadPressure(PadManager&, uint8_t, uint8_t) override {}
 };
 
@@ -130,26 +131,53 @@ TEST_CASE("input path: a press without pressure lights by its velocity", "[input
     }
 }
 
-TEST_CASE("input path: a second thread's press on the pad changes the first one's source", "[input-path]") {
+TEST_CASE("input path: a press keeps its source while another thread hits the same pad", "[input-path]") {
     Rig r;
     auto logic = std::make_shared<PressLogic>();
     std::promise<void> in, go;
     std::atomic<int> n{0};
-    EventSource got = EventSource::System;
+    EventSource first = EventSource::System, second = EventSource::System;
+    PadPerformance firstAs, secondAs;
     logic->press = [&](PadManager& pm, uint8_t pad, uint8_t) {
         if (n++ == 0) {
             in.set_value();
             go.get_future().wait();
-            got = pm.pressSource(pad);
+            first = pm.pressSource(pad);
+            firstAs = pm.pressPerformance(pad);
+        } else {
+            second = pm.pressSource(pad);
+            secondAs = pm.pressPerformance(pad);
         }
     };
     r.base(logic);
-    std::thread seq([&] { r.p.padManager.handlePadPress(3, 90, EventSource::SequencerCallback); });
+    PadPerformance levels;
+    levels.levels = PadLevels::Pitch;
+    levels.source = 6;
+    std::thread seq([&] { r.p.padManager.handlePadPress(3, 90, EventSource::SequencerCallback, levels); });
     in.get_future().wait();
     r.p.padManager.handlePadPress(3, 90, EventSource::PadManager);
     go.set_value();
     seq.join();
-    CHECK(got == EventSource::PadManager);
+    CHECK(first == EventSource::SequencerCallback);
+    CHECK(firstAs.pack() == levels.pack());
+    CHECK(second == EventSource::PadManager);
+    CHECK(secondAs.plain());
+    CHECK(r.p.padManager.pressSource(3) == EventSource::PadManager);   // outside a callback: the last one
+}
+
+TEST_CASE("input path: a take's release sounds off what its own press sounded as", "[input-path]") {
+    Rig r;
+    auto logic = std::make_shared<PressLogic>();
+    PadPerformance released;
+    logic->release = [&](PadManager& pm, uint8_t pad) { released = pm.pressPerformance(pad); };
+    r.base(logic);
+    PadPerformance levels;
+    levels.levels = PadLevels::Pitch;
+    levels.source = 6;
+    r.p.padManager.handlePadPress(3, 90, EventSource::SequencerCallback, levels);
+    r.p.padManager.handlePadPress(3, 90);   // a finger on the pad, plain
+    r.p.padManager.handlePadRelease(3, EventSource::SequencerCallback);
+    CHECK(released.pack() == levels.pack());
 }
 
 TEST_CASE("input path: a host's note goes back out over BLE", "[input-path]") {

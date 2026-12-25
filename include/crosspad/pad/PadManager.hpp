@@ -90,21 +90,19 @@ public:
     /// screen that polls which pad was hit last without missing a short hit
     /// between two polls (the Sequencer's selected pad).
     uint32_t lastPlayerPress() const { return lastPlayerPress_.load(std::memory_order_acquire); }
-    /// Who made the last press or release of @p padIdx. Per pad, not per
-    /// call: a take playing pad 3 while a finger holds pad 5 answers each
-    /// right.
-    EventSource pressSource(uint8_t padIdx) const {
-        return padIdx < 16 ? pressSource_[padIdx].load(std::memory_order_acquire)
-                           : EventSource::PadManager;
-    }
+    /// Who made the press or release of @p padIdx: inside a pad callback, of
+    /// the one that callback is for, whatever other threads do to the same pad
+    /// meanwhile; elsewhere, of the last one.
+    EventSource pressSource(uint8_t padIdx) const;
     /// How the last press of @p padIdx was to sound, as handlePadPress() was
     /// told: what the loop recorder kept with a hit, for its own presses. A
-    /// finger's press is plain here -- pad logic resolves those itself.
-    PadPerformance pressPerformance(uint8_t padIdx) const {
-        return padIdx < 16
-            ? PadPerformance::unpack(pressPerformance_[padIdx].load(std::memory_order_acquire))
-            : PadPerformance{};
-    }
+    /// finger's press is plain here -- pad logic resolves those itself. Inside
+    /// a pad callback it is that callback's, as with pressSource(); the
+    /// recorder's release has its own press's.
+    PadPerformance pressPerformance(uint8_t padIdx) const;
+    /// The pad a finger pressed or lifted, while the calling thread handles
+    /// it; 0xFF outside of that, and for any other source.
+    uint8_t fingerPadInHand() const;
     /// What a press of @p padIdx would sound as under the active pad logic
     /// (IPadLogicHandler::performance()); @p velocity becomes what it would
     /// sound at. For the loop recorder, at the moment a hit comes in.
@@ -299,6 +297,7 @@ private:
     uint8_t padVelocity_[16] = {0};
     std::atomic<EventSource> pressSource_[16] = {};
     std::atomic<uint8_t>     pressPerformance_[16] = {};   ///< PadPerformance::pack()
+    std::atomic<uint8_t>     takePerformance_[16] = {};    ///< of the recorder's last press
     std::atomic<uint32_t>    playerPresses_{0};
     std::atomic<uint32_t>    lastPlayerPress_{0};          ///< lastPlayerPress()
     uint8_t padPressure_[16] = {0};
