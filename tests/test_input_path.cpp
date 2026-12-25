@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What one pad hit does on its way through PadManager, MidiInputHandler and
+// PadLedController, pinned case by case.
+#include <catch2/catch_test_macros.hpp>
+
+#include "test_helpers.hpp"
+#include "crosspad/midi/MidiInputHandler.hpp"
+#include "crosspad/pad/IPadLogicHandler.hpp"
+
+#include <functional>
+#include <future>
+#include <memory>
+#include <thread>
+
+using namespace crosspad;
+using Msg = test::RecordingMidiOutput::Msg;
+
+namespace {
+
+struct Seen { int on = 0, off = 0, pressed = 0, released = 0; };
+
+void count(const void*, EventType type, void* ctx) {
+    auto& s = *static_cast<Seen*>(ctx);
+    if (type == EventType::NoteOn) ++s.on;
+    if (type == EventType::NoteOff) ++s.off;
+    if (type == EventType::PadPressed) ++s.pressed;
+    if (type == EventType::PadReleased) ++s.released;
+}
+
+/// A platform whose bus events are counted; the keypad settings go back after.
+struct Rig {
+    test::CoreTestPlatform p;
+    Seen seen;
+    CrosspadSettings* settings = CrosspadSettings::getInstance();
+    KeypadSettings saved = settings->keypad;
+
+    Rig() {
+        REQUIRE(p.init());
+        settings->keypad = KeypadSettings{};
+        for (auto t : {EventType::NoteOn, EventType::NoteOff, EventType::PadPressed, EventType::PadReleased})
+            p.eventBus.subscribe(t, count, &seen);
+    }
+    ~Rig() { settings->keypad = saved; }
+
+    void midiOut(IMidiOutput& out) {
+        p.padManager.init(p.padLedController, p.padAnimator, out, p.eventBus, settings, &p.status);
+    }
+    void base(std::shared_ptr<IPadLogicHandler> logic) {
+        p.padManager.registerPadLogic("Base", std::move(logic));
+        p.padManager.setBasePadLogic("Base");
+    }
+    int light(int pad) const {
+        const RgbColor c = p.ledStrip.pixels[pad];
+        return c.R + c.G + c.B;
+    }
+};
+
+struct PressLogic : IPadLogicHandler {
+    std::function<void(PadManager&, uint8_t, uint8_t)> press;
+    void onActivate(PadManager&) override {}
+    void onDeactivate(PadManager&) override {}
+    void onPadPress(PadManager& pm, uint8_t pad, uint8_t velocity) override { if (press) press(pm, pad, velocity); }
+    void onPadRelease(PadManager&, uint8_t) override {}
+    void onPadPressure(PadManager&, uint8_t, uint8_t) override {}
+};
+
+} // namespace
+
+TEST_CASE("input path: the default path sends velocity 127 whatever was played", "[input-path]") {
+    Rig r;
+    test::RecordingMidiOutput out;
+    r.midiOut(out);
+    r.p.padManager.handlePadPress(0, 30);
+    REQUIRE(out.count() == 1);
+    CHECK(out.msgs[0].velocity == 127);
+}
+
+TEST_CASE("input path: by default the bus gets a NoteOn and never its NoteOff", "[input-path]") {
+    Rig r;
+    CHECK_FALSE(r.settings->keypad.noteOffOnRelease);
+    r.p.padManager.handlePadPress(0, 30);
+    r.p.padManager.handlePadRelease(0);
+    CHECK(r.seen.on == 1);
+    CHECK(r.seen.off == 0);
+    CHECK(r.seen.released == 0);
+}
+
+TEST_CASE("input path: under any pad logic no pad event is posted", "[input-path]") {
+    Rig r;
+    r.base(std::make_shared<PressLogic>());
+    for (uint8_t i = 0; i < 10; ++i) {
+        r.p.padManager.handlePadPress(i, 90);
+        r.p.padManager.handlePadRelease(i);
+    }
+    CHECK(r.seen.pressed == 0);
+    CHECK(r.seen.on == 0);
+}
+
+TEST_CASE("input path: a press without pressure darkens the pad", "[input-path]") {
+    Rig r;
+    r.p.padManager.setPadColor(0, RgbColor(0, 200, 255));
+    const int rest = r.light(0);
+    r.p.padManager.notifyNoteOn(0, 127);
+    CHECK(r.light(0) < rest / 4);
+}
+
+TEST_CASE("input path: a second thread's press on the pad changes the first one's source", "[input-path]") {
+    Rig r;
+    auto logic = std::make_shared<PressLogic>();
+    std::promise<void> in, go;
+    std::atomic<int> n{0};
+    EventSource got = EventSource::System;
+    logic->press = [&](PadManager& pm, uint8_t pad, uint8_t) {
+        if (n++ == 0) {
+            in.set_value();
+            go.get_future().wait();
+            got = pm.pressSource(pad);
+        }
+    };
+    r.base(logic);
+    std::thread seq([&] { r.p.padManager.handlePadPress(3, 90, EventSource::SequencerCallback); });
+    in.get_future().wait();
+    r.p.padManager.handlePadPress(3, 90, EventSource::PadManager);
+    go.set_value();
+    seq.join();
+    CHECK(got == EventSource::PadManager);
+}
+
+TEST_CASE("input path: a host's note goes back out over BLE", "[input-path]") {
+    Rig r;
+    test::RecordingMidiOutput ble;
+    MidiInputHandler router;
+    router.init(r.p.padManager, r.p.eventBus, r.settings);
+    router.setBleOutput(&ble);
+    r.midiOut(router);
+    r.p.padManager.handlePadPress(0, 90, EventSource::MidiInput);
+    CHECK(ble.count() == 1);
+}
+
+TEST_CASE("input path: pressure by note lights nothing", "[input-path]") {
+    Rig r;
+    r.p.padManager.handlePadPress(0, 90);
+    const int before = r.p.ledStrip.refreshCount;
+    r.p.padManager.handleMidiAftertouch(0, r.p.padManager.getMidiNoteForPad(0), 127);
+    CHECK(r.p.ledStrip.refreshCount == before);
+}
