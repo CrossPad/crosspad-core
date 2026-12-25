@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "crosspad/midi/IMidiOutput.hpp"
+#include "crosspad/midi/MidiPort.hpp"
 #include <cstdint>
 
 namespace crosspad {
@@ -26,6 +27,8 @@ class CrosspadSettings;
  *    → posts to EventBus, triggers sample playback, optionally forwards to BLE (Midi2BLE)
  *  - Pad output (IMidiOutput): sendNoteOn/Off etc.
  *    → routes to STM32/USB/BLE based on keypad.send2STM/send2USB/send2BLE
+ *
+ * A channel message never goes back to the port it came from (MidiPortScope).
  *
  * Every @p channel here is 0-based (0..15 for MIDI channels 1..16), as in
  * IMidiOutput, and is forwarded unchanged. A transport library that reports
@@ -82,6 +85,12 @@ public:
     void sendPitchBend(int16_t value, uint8_t channel) override;
 
 private:
+    /// The output of @p port; null for the port of the message being handled.
+    IMidiOutput* to(MidiPort port) const;
+    IMidiOutput* stm32Forward() const;   ///< BLE2Midi
+    IMidiOutput* bleForward() const;     ///< Midi2BLE
+    template <class Send> void toKeypadPorts(Send send);
+
     PadManager*       padManager_   = nullptr;
     IEventBus*        eventBus_     = nullptr;
     CrosspadSettings* settings_     = nullptr;

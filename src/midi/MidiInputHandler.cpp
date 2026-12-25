@@ -6,6 +6,12 @@
 
 namespace crosspad {
 
+static thread_local MidiPort t_port = MidiPort::None;
+
+MidiPortScope::MidiPortScope(MidiPort port) : outer_(t_port) { t_port = port; }
+MidiPortScope::~MidiPortScope() { t_port = outer_; }
+MidiPort MidiPortScope::current() { return t_port; }
+
 void MidiInputHandler::init(PadManager& padManager, IEventBus& eventBus,
                              CrosspadSettings* settings) {
     padManager_ = &padManager;
@@ -17,27 +23,45 @@ void MidiInputHandler::setStm32Output(IMidiOutput* output) { stm32Output_ = outp
 void MidiInputHandler::setUsbOutput(IMidiOutput* output)   { usbOutput_ = output; }
 void MidiInputHandler::setBleOutput(IMidiOutput* output)   { bleOutput_ = output; }
 
+IMidiOutput* MidiInputHandler::to(MidiPort port) const {
+    if (port == MidiPortScope::current()) return nullptr;
+    switch (port) {
+        case MidiPort::Stm32: return stm32Output_;
+        case MidiPort::Usb:   return usbOutput_;
+        case MidiPort::Ble:   return bleOutput_;
+        default:              return nullptr;
+    }
+}
+
+IMidiOutput* MidiInputHandler::stm32Forward() const {
+    return settings_ && settings_->esp32Routing.BLE2Midi ? to(MidiPort::Stm32) : nullptr;
+}
+
+IMidiOutput* MidiInputHandler::bleForward() const {
+    return settings_ && settings_->esp32Routing.Midi2BLE ? to(MidiPort::Ble) : nullptr;
+}
+
 // ── External MIDI input (BLE / USB host) ─────────────────────────────────
 
 void MidiInputHandler::handleNoteOn(uint8_t channel, uint8_t note, uint8_t velocity) {
     padManager_->handleMidiNoteOn(channel, note, velocity);
     eventBus_->postNoteOn(channel, note, velocity, EventSource::MidiInput);
 
-    if (settings_ && settings_->esp32Routing.BLE2Midi && stm32Output_)
-        stm32Output_->sendNoteOn(note, velocity, channel);
+    if (IMidiOutput* out = stm32Forward())
+        out->sendNoteOn(note, velocity, channel);
 }
 
 void MidiInputHandler::handleNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
     padManager_->handleMidiNoteOff(channel, note);
     eventBus_->postNoteOff(channel, note, velocity, EventSource::MidiInput);
 
-    if (settings_ && settings_->esp32Routing.BLE2Midi && stm32Output_)
-        stm32Output_->sendNoteOff(note, velocity, channel);
+    if (IMidiOutput* out = stm32Forward())
+        out->sendNoteOff(note, velocity, channel);
 }
 
 void MidiInputHandler::handleControlChange(uint8_t channel, uint8_t controller, uint8_t value) {
-    if (settings_ && settings_->esp32Routing.BLE2Midi && stm32Output_)
-        stm32Output_->sendControlChange(controller, value, channel);
+    if (IMidiOutput* out = stm32Forward())
+        out->sendControlChange(controller, value, channel);
 }
 
 void MidiInputHandler::handleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure) {
@@ -53,8 +77,8 @@ void MidiInputHandler::handleSampleNoteOn(uint8_t channel, uint8_t note, uint8_t
     eventBus_->postNoteOn(channel, note, velocity, EventSource::MidiInput);
     padManager_->handleSamplePlay(note, true);
 
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendNoteOn(note, velocity, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendNoteOn(note, velocity, channel);
 }
 
 void MidiInputHandler::handleSampleNoteOff(uint8_t channel, uint8_t note, uint8_t velocity) {
@@ -62,29 +86,29 @@ void MidiInputHandler::handleSampleNoteOff(uint8_t channel, uint8_t note, uint8_
     eventBus_->postNoteOff(channel, note, velocity, EventSource::MidiInput);
     padManager_->handleSamplePlay(note, false);
 
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendNoteOff(note, velocity, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendNoteOff(note, velocity, channel);
 }
 
 void MidiInputHandler::handleSampleControlChange(uint8_t channel, uint8_t controller, uint8_t value) {
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendControlChange(controller, value, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendControlChange(controller, value, channel);
 }
 
 void MidiInputHandler::handleSampleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure) {
     // Mapping owned by platform callbacks (stm32NoteToPad + notifyPadPressure).
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendAftertouch(note, pressure, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendAftertouch(note, pressure, channel);
 }
 
 void MidiInputHandler::handleSamplePitchBend(uint8_t channel, int16_t value) {
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendPitchBend(value, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendPitchBend(value, channel);
 }
 
 void MidiInputHandler::handleSampleProgramChange(uint8_t channel, uint8_t program) {
-    if (settings_ && settings_->esp32Routing.Midi2BLE && bleOutput_)
-        bleOutput_->sendProgramChange(program, channel);
+    if (IMidiOutput* out = bleForward())
+        out->sendProgramChange(program, channel);
 }
 
 // ── IMidiOutput (pad output routing via keypad settings) ─────────────────
@@ -102,64 +126,39 @@ void MidiInputHandler::sendSysEx(const uint8_t* frame, size_t len) {
     if (bleOutput_) bleOutput_->sendSysEx(frame, len);
 }
 
-void MidiInputHandler::sendNoteOn(uint8_t note, uint8_t velocity, uint8_t channel) {
+template <class Send>
+void MidiInputHandler::toKeypadPorts(Send send) {
     if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendNoteOn(note, velocity, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendNoteOn(note, velocity, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendNoteOn(note, velocity, channel);
+    const KeypadSettings& keypad = settings_->keypad;
+    const struct { bool on; MidiPort port; } ports[] = {
+        {keypad.send2STM, MidiPort::Stm32}, {keypad.send2USB, MidiPort::Usb}, {keypad.send2BLE, MidiPort::Ble}};
+    for (const auto& p : ports)
+        if (p.on)
+            if (IMidiOutput* out = to(p.port)) send(*out);
+}
+
+void MidiInputHandler::sendNoteOn(uint8_t note, uint8_t velocity, uint8_t channel) {
+    toKeypadPorts([=](IMidiOutput& out) { out.sendNoteOn(note, velocity, channel); });
 }
 
 void MidiInputHandler::sendNoteOff(uint8_t note, uint8_t velocity, uint8_t channel) {
-    if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendNoteOff(note, velocity, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendNoteOff(note, velocity, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendNoteOff(note, velocity, channel);
+    toKeypadPorts([=](IMidiOutput& out) { out.sendNoteOff(note, velocity, channel); });
 }
 
 void MidiInputHandler::sendControlChange(uint8_t controller, uint8_t value, uint8_t channel) {
-    if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendControlChange(controller, value, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendControlChange(controller, value, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendControlChange(controller, value, channel);
+    toKeypadPorts([=](IMidiOutput& out) { out.sendControlChange(controller, value, channel); });
 }
 
 void MidiInputHandler::sendAftertouch(uint8_t note, uint8_t pressure, uint8_t channel) {
-    if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendAftertouch(note, pressure, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendAftertouch(note, pressure, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendAftertouch(note, pressure, channel);
+    toKeypadPorts([=](IMidiOutput& out) { out.sendAftertouch(note, pressure, channel); });
 }
 
 void MidiInputHandler::sendProgramChange(uint8_t program, uint8_t channel) {
-    if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendProgramChange(program, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendProgramChange(program, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendProgramChange(program, channel);
+    toKeypadPorts([=](IMidiOutput& out) { out.sendProgramChange(program, channel); });
 }
 
 void MidiInputHandler::sendPitchBend(int16_t value, uint8_t channel) {
-    if (!settings_) return;
-    if (settings_->keypad.send2STM && stm32Output_)
-        stm32Output_->sendPitchBend(value, channel);
-    if (settings_->keypad.send2USB && usbOutput_)
-        usbOutput_->sendPitchBend(value, channel);
-    if (settings_->keypad.send2BLE && bleOutput_)
-        bleOutput_->sendPitchBend(value, channel);
+    toKeypadPorts([=](IMidiOutput& out) { out.sendPitchBend(value, channel); });
 }
 
 } // namespace crosspad

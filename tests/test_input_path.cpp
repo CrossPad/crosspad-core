@@ -180,15 +180,59 @@ TEST_CASE("input path: a take's release sounds off what its own press sounded as
     CHECK(released.pack() == levels.pack());
 }
 
-TEST_CASE("input path: a host's note goes back out over BLE", "[input-path]") {
+TEST_CASE("input path: a note is not sent back to the port it came from", "[input-path]") {
     Rig r;
-    test::RecordingMidiOutput ble;
+    r.settings->keypad.send2STM = r.settings->keypad.send2USB = r.settings->keypad.send2BLE = true;
+    test::RecordingMidiOutput stm, usb, ble;
     MidiInputHandler router;
     router.init(r.p.padManager, r.p.eventBus, r.settings);
+    router.setStm32Output(&stm);
+    router.setUsbOutput(&usb);
     router.setBleOutput(&ble);
     r.midiOut(router);
-    r.p.padManager.handlePadPress(0, 90, EventSource::MidiInput);
-    CHECK(ble.count() == 1);
+    auto& pm = r.p.padManager;
+
+    const struct { MidiPort port; test::RecordingMidiOutput* own; } ports[] = {
+        {MidiPort::Stm32, &stm}, {MidiPort::Usb, &usb}, {MidiPort::Ble, &ble}};
+    for (const auto& from : ports) {
+        stm.clear(); usb.clear(); ble.clear();
+        {
+            const MidiPortScope handling(from.port);
+            pm.handlePadPress(0, 90, EventSource::MidiInput);
+            // A finger meanwhile, on its own thread: out of every port.
+            std::thread([&] { pm.handlePadPress(5, 90); }).join();
+        }
+        for (const auto& p : ports) {
+            INFO("from " << int(from.port) << " to " << int(p.port));
+            CHECK(p.own->count() == (p.port == from.port ? 1u : 2u));
+        }
+    }
+
+    SECTION("nor by the two forwards") {
+        auto& routing = r.settings->esp32Routing;
+        const auto saved = routing;
+        routing.BLE2Midi = routing.Midi2BLE = true;
+        stm.clear(); ble.clear();
+        {
+            const MidiPortScope handling(MidiPort::Stm32);
+            router.handleNoteOn(3, 100, 90);
+            router.handleControlChange(3, 7, 90);
+        }
+        {
+            const MidiPortScope handling(MidiPort::Ble);
+            router.handleSampleControlChange(3, 7, 90);
+        }
+        CHECK(stm.count() == 0);
+        CHECK(ble.count() == 0);
+        routing = saved;
+    }
+
+    SECTION("SysEx answers go to whoever asked") {
+        const MidiPortScope handling(MidiPort::Usb);
+        const uint8_t f[] = {0xF0, 0x7D, 0xF7};
+        router.sendSysEx(f, sizeof f);
+        CHECK(usb.sysex == 1);
+    }
 }
 
 TEST_CASE("input path: pressure by note lights nothing", "[input-path]") {
