@@ -107,7 +107,7 @@ void PadLedController::handleNoteOff(uint8_t channel, uint8_t note) {
 void PadLedController::handleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure) {
     int padIdx = getPadFromMidiNote(note);
     if (padIdx >= 0) {
-        padStates_[padIdx].pressure = pressure;
+        setPressure(padIdx, pressure);
 
         if (aftertouchCallback_) {
             aftertouchCallback_(padIdx, pressure);
@@ -124,8 +124,9 @@ void PadLedController::handleAftertouch(uint8_t channel, uint8_t note, uint8_t p
 void PadLedController::notifyNoteOn(uint8_t padIdx, uint8_t velocity) {
     if (padIdx >= 16) return;
 
-    padStates_[padIdx].isPressed = true;
+    padStates_[padIdx].hasPressure = false;
     padStates_[padIdx].velocity = velocity;
+    padStates_[padIdx].isPressed = true;
 
     if (noteOnCallback_) {
         noteOnCallback_(padIdx, true, velocity);
@@ -146,10 +147,17 @@ void PadLedController::notifyNoteOff(uint8_t padIdx, uint8_t velocity) {
     updateSingleLED(padIdx);
 }
 
+// Pressure that comes in between presses says nothing about the next one.
+void PadLedController::setPressure(uint8_t padIdx, uint8_t pressure) {
+    PadLedState& state = padStates_[padIdx];
+    state.pressure = pressure;
+    if (state.isPressed) state.hasPressure = true;
+}
+
 void PadLedController::notifyAftertouch(uint8_t padIdx, uint8_t pressure) {
     if (padIdx >= 16) return;
 
-    padStates_[padIdx].pressure = pressure;
+    setPressure(padIdx, pressure);
 
     if (aftertouchCallback_) {
         aftertouchCallback_(padIdx, pressure);
@@ -399,10 +407,13 @@ RgbColor PadLedController::calculatePadColor(uint8_t padIdx) {
 
     // Aftertouch feedback — modulate brightness by live pressure. Use the pad's
     // PRESSED color (kit color_pressed): it contrasts with the resting color,
-    // so the pressure gradient stays clearly visible on the RGB grid.
+    // so the pressure gradient stays clearly visible on the RGB grid. Until
+    // the press reports a pressure (a pattern, a host's note, a touch pad never
+    // do) its velocity stands in.
     if (currentFeedbackMode_ == KeypadFeedbackMode::AFTERTOUCH && state.isPressed) {
         RgbColor color = state.pressedColor;
-        uint8_t pressureBrightness = mapRange(state.pressure, 0, 127, 10, 255);
+        uint8_t pressureBrightness = mapRange(state.hasPressure ? state.pressure : state.velocity,
+                                              0, 127, 10, 255);
         color = color.Dim(pressureBrightness);
         applyBrightness(color);
         return color;

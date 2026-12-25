@@ -63,7 +63,8 @@ public:
     /// The pad is released: repaint it.
     void notifyNoteOff(uint8_t padIdx, uint8_t velocity = 0);
     /// Live pressure (0-127) on the pad; in KeypadFeedbackMode::AFTERTOUCH
-    /// a held pad's brightness follows it.
+    /// a held pad's brightness follows it. A press starts at the brightness of
+    /// its velocity and stays there until its first pressure.
     void notifyAftertouch(uint8_t padIdx, uint8_t pressure);
     /// A sample started or stopped sounding on the pad.
     void notifyNotePlay(uint8_t padIdx, bool isPlaying);
@@ -187,6 +188,7 @@ private:
     // Internal
     void refreshOrMarkDirty();
     void updateSingleLED(uint8_t padIdx);
+    void setPressure(uint8_t padIdx, uint8_t pressure);
     void updateDefaultColors();
     RgbColor calculatePadColor(uint8_t padIdx);
     void applyBrightness(RgbColor& color);

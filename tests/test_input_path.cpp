@@ -33,14 +33,19 @@ struct Rig {
     Seen seen;
     CrosspadSettings* settings = CrosspadSettings::getInstance();
     KeypadSettings saved = settings->keypad;
+    uint8_t savedBrightness = settings->RGBbrightness;
 
     Rig() {
         REQUIRE(p.init());
         settings->keypad = KeypadSettings{};
+        settings->RGBbrightness = 255;
         for (auto t : {EventType::NoteOn, EventType::NoteOff, EventType::PadPressed, EventType::PadReleased})
             p.eventBus.subscribe(t, count, &seen);
     }
-    ~Rig() { settings->keypad = saved; }
+    ~Rig() {
+        settings->keypad = saved;
+        settings->RGBbrightness = savedBrightness;
+    }
 
     void midiOut(IMidiOutput& out) {
         p.padManager.init(p.padLedController, p.padAnimator, out, p.eventBus, settings, &p.status);
@@ -96,12 +101,33 @@ TEST_CASE("input path: under any pad logic no pad event is posted", "[input-path
     CHECK(r.seen.on == 0);
 }
 
-TEST_CASE("input path: a press without pressure darkens the pad", "[input-path]") {
+TEST_CASE("input path: a press without pressure lights by its velocity", "[input-path][led]") {
     Rig r;
-    r.p.padManager.setPadColor(0, RgbColor(0, 200, 255));
-    const int rest = r.light(0);
-    r.p.padManager.notifyNoteOn(0, 127);
-    CHECK(r.light(0) < rest / 4);
+    auto& pm = r.p.padManager;
+    pm.setPressedColor(RgbColor(200, 100, 0));
+
+    pm.notifyNoteOn(0, 127);
+    CHECK(r.light(0) == 300);
+    pm.notifyNoteOff(0);
+    pm.notifyNoteOn(0, 40);
+    const int soft = r.light(0);
+    CHECK(soft > 60);
+    CHECK(soft < 150);
+
+    SECTION("then the pressure leads, down to none") {
+        pm.notifyPadPressure(0, 100);
+        CHECK(r.light(0) > soft);
+        pm.notifyPadPressure(0, 0);
+        CHECK(r.light(0) < 20);
+    }
+
+    SECTION("the last press's pressure is not the next one's") {
+        pm.notifyPadPressure(0, 5);
+        pm.notifyNoteOff(0);
+        pm.notifyPadPressure(0, 3);   // on the wire behind the release
+        pm.notifyNoteOn(0, 127);
+        CHECK(r.light(0) == 300);
+    }
 }
 
 TEST_CASE("input path: a second thread's press on the pad changes the first one's source", "[input-path]") {
