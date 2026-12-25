@@ -19,7 +19,8 @@ are described in their `chore: X.Y.Z` commits.
   or the STM32. A platform says which port's message a thread is handling with
   `MidiPortScope`; `MidiInputHandler` leaves that port out.
 - Pressure goes to BLE on the note and channel its hit went out with:
-  `MidiInputHandler::handlePadPressure()`.
+  `MidiInputHandler::beginPadPress()` before the press, `handlePadPressure()`
+  after it.
 
 ### Added
 

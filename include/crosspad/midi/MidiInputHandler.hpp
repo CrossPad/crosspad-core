@@ -70,6 +70,9 @@ public:
     void handleSampleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure);
     void handleSamplePitchBend(uint8_t channel, int16_t value);
 
+    /// A finger's press on @p pad begins: it has sent no note yet. Called
+    /// before PadManager::handlePadPress() by whoever calls handlePadPressure().
+    void beginPadPress(uint8_t pad);
     /// Pressure of a finger on @p pad, to BLE (Midi2BLE): on the note and
     /// channel that finger's hit went out with, whatever the kit or the pad
     /// logic made of it. Nothing when the hit sent BLE no note, or it is over.

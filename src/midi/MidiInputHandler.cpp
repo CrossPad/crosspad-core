@@ -105,6 +105,10 @@ void MidiInputHandler::handleSampleAftertouch(uint8_t channel, uint8_t note, uin
         out->sendAftertouch(note, pressure, channel);
 }
 
+void MidiInputHandler::beginPadPress(uint8_t pad) {
+    if (pad < 16) bleNote_[pad].store(0, std::memory_order_relaxed);
+}
+
 void MidiInputHandler::handlePadPressure(uint8_t pad, uint8_t pressure) {
     if (pad >= 16) return;
     const uint16_t hit = bleNote_[pad].load(std::memory_order_relaxed);

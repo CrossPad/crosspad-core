@@ -46,7 +46,7 @@ TEST_CASE("stm pads: an instrument on MIDI IN is not a finger", "[stm-pads]") {
         CHECK(in.noteOn(0, 36, l).who == Who::Outside);
         CHECK(in.pressure(0, 36, l).who == Who::Outside);
         CHECK(in.noteOff(0, 36, l).who == Who::Outside);
-        CHECK(in.noteOff(0, 36, l).who == Who::Nobody);
+        CHECK(in.pressure(0, 36, l).who == Who::Nobody);
     }
     SECTION("a touch that ended without a hit, or in one, counts no more") {
         in.touch(0, true);
@@ -81,6 +81,25 @@ TEST_CASE("stm pads: the channel changed under a held pad lets it go all the sam
     CHECK(in.noteOn(0, 36, link(0, true)).who == Who::Finger);
     SECTION("the STM ends it on the old one") { CHECK(in.noteOff(0, 36, link(7, true)).who == Who::Finger); }
     SECTION("the STM ends it on the new one") { CHECK(in.noteOff(7, 36, link(7, true)).who == Who::Finger); }
+}
+
+TEST_CASE("stm pads: an outside note ends whatever Settings became meanwhile", "[stm-pads]") {
+    Stm32PadInput in;
+    SECTION("its channel is the pads' now") {
+        CHECK(in.noteOn(5, 36, link(0, true)).who == Who::Outside);
+        CHECK(in.noteOff(5, 36, link(5, true)).who == Who::Outside);
+    }
+    SECTION("its note is in the pads' range now") {
+        CHECK(in.noteOn(0, 60, link(0, true)).who == Who::Outside);
+        CHECK(in.noteOff(0, 60, link(0, true, 24)).who == Who::Outside);
+    }
+    SECTION("a finger's lost note-off does not eat it") {
+        in.touch(0, true);
+        in.noteOn(0, 36, link(0, true));
+        in.takeHeld();
+        CHECK(in.noteOn(0, 36, link(0, true)).who == Who::Outside);
+        CHECK(in.noteOff(0, 36, link(0, true)).who == Who::Outside);
+    }
 }
 
 TEST_CASE("stm pads: what is held when the link lost bytes is handed over once", "[stm-pads]") {

@@ -27,6 +27,7 @@ Stm32PadInput::Note Stm32PadInput::noteOn(uint8_t channel, uint8_t note, const L
     if (pad == 0xFF) return {Who::Outside, 0xFF};
     const uint16_t bit = bitOf(pad);
     const bool touched = open_ & bit;
+    letGo_ &= static_cast<uint16_t>(~bit);
     open_ &= static_cast<uint16_t>(~bit);   // the hit ends the touch
     if (link.touchFirst && !touched) {
         outsideOwn_ |= bit;
@@ -47,7 +48,10 @@ Stm32PadInput::Note Stm32PadInput::noteOff(uint8_t channel, uint8_t note, const 
         return {Who::Finger, pad};
     }
     if (channel != link.channel) return {Who::Outside, 0xFF};
-    if (!(outsideOwn_ & bit)) return {};
+    if (letGo_ & bit) {
+        letGo_ &= static_cast<uint16_t>(~bit);
+        return {};
+    }
     outsideOwn_ &= static_cast<uint16_t>(~bit);
     return {Who::Outside, 0xFF};
 }
@@ -67,6 +71,7 @@ void Stm32PadInput::outsideHolds(uint8_t pad, bool on) {
 
 Stm32PadInput::Held Stm32PadInput::takeHeld() {
     const Held held{fingers_, outside_};
+    letGo_ |= fingers_;
     fingers_ = outsideOwn_ = outside_ = 0;   // an open touch stays: its hit may still come
     return held;
 }

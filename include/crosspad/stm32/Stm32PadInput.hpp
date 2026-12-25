@@ -29,7 +29,7 @@ public:
         bool    touchFirst = false;   ///< it says PAD_TOUCH before every hit
     };
     enum class Who : uint8_t {
-        Nobody,    ///< the end of, or pressure on, a note that is not on
+        Nobody,    ///< of a finger's note that has ended already
         Finger,
         Outside,
     };
@@ -55,12 +55,13 @@ public:
     /// An outside note plays @p pad, or no longer does.
     void outsideHolds(uint8_t pad, bool on);
     /// The pads held as far as this knows, and forgets them: their note-offs
-    /// may be in what was lost. A later note-off of theirs is Nobody's.
+    /// may be in what was lost. A finger's that comes after all is Nobody's.
     Held takeHeld();
 
 private:
     uint16_t open_       = 0;   ///< touched, no hit yet
     uint16_t fingers_    = 0;
+    uint16_t letGo_      = 0;   ///< fingers takeHeld() let go, their note-off not seen
     uint16_t outsideOwn_ = 0;   ///< outside notes on the pads' own channel and notes
     uint16_t outside_    = 0;   ///< pads outside notes play
     uint8_t  heldOn_[16] = {};  ///< the channel each finger's hit came on

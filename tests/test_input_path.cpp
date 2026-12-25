@@ -169,6 +169,21 @@ TEST_CASE("input path: a press keeps its source while another thread hits the sa
     CHECK(r.p.padManager.pressSource(3) == EventSource::PadManager);   // outside a callback: the last one
 }
 
+TEST_CASE("input path: a pad that plays another one keeps its own source", "[input-path]") {
+    Rig r;
+    auto logic = std::make_shared<PressLogic>();
+    EventSource inner = EventSource::System, outer = EventSource::System;
+    logic->press = [&](PadManager& pm, uint8_t pad, uint8_t v) {
+        if (pad != 3) { inner = pm.pressSource(3); return; }
+        pm.handlePadPress(4, v, EventSource::App);
+        outer = pm.pressSource(3);
+    };
+    r.base(logic);
+    r.p.padManager.handlePadPress(3, 90, EventSource::MidiInput);
+    CHECK(inner == EventSource::MidiInput);
+    CHECK(outer == EventSource::MidiInput);
+}
+
 TEST_CASE("input path: a take's release sounds off what its own press sounded as", "[input-path]") {
     Rig r;
     auto logic = std::make_shared<PressLogic>();
@@ -206,6 +221,7 @@ TEST_CASE("input path: a note is not sent back to the port it came from", "[inpu
             // A finger meanwhile, on its own thread: out of every port.
             std::thread([&] { pm.handlePadPress(5, 90); }).join();
         }
+        CHECK(MidiPortScope::current() == MidiPort::None);
         for (const auto& p : ports) {
             INFO("from " << int(from.port) << " to " << int(p.port));
             CHECK(p.own->count() == (p.port == from.port ? 1u : 2u));
@@ -271,10 +287,30 @@ TEST_CASE("input path: pressure goes to BLE on the note its hit went out with", 
     REQUIRE(ble.count() == 1);
     CHECK(ble.msgs[0].note == 62);
 
-    r.p.padManager.handlePadRelease(4);
-    ble.clear();
-    router.handlePadPressure(4, 20);
-    CHECK(ble.count() == 0);
+    SECTION("released") {
+        r.p.padManager.handlePadRelease(4);
+        ble.clear();
+        router.handlePadPressure(4, 20);
+        CHECK(ble.count() == 0);
+    }
+    SECTION("the next hit sends no note") {
+        logic->release = nullptr;   // nor did this one's release
+        logic->press = nullptr;
+        r.p.padManager.handlePadRelease(4);
+        router.beginPadPress(4);
+        r.p.padManager.handlePadPress(4, 90);
+        ble.clear();
+        router.handlePadPressure(4, 20);
+        CHECK(ble.count() == 0);
+    }
+    SECTION("the hits do not go to BLE") {
+        r.settings->keypad.send2BLE = false;
+        logic->press = [&](PadManager&, uint8_t, uint8_t v) { router.sendNoteOn(62, v, 9); };
+        r.p.padManager.handlePadPress(4, 90);
+        ble.clear();
+        router.handlePadPressure(4, 20);
+        CHECK(ble.count() == 0);
+    }
 }
 
 TEST_CASE("input path: pressure by note lights nothing", "[input-path]") {
