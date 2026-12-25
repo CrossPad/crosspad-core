@@ -6,6 +6,53 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.65.0 — 2026-12-23
+
+### Added
+
+- `crosspad/live/`: a computer that follows a CrossPad learns what no input
+  tells it -- transport, song, kit, background work, the pads' LEDs, meters and
+  the device itself.
+  - `LiveState.hpp`: ten sections, each a whole value with its bytes, and the
+    frame they travel in (SysEx `7D 1F 0C`). Every number is checked where it is
+    read.
+  - `StateFeed`: the CrossPad's side. Sends a section when it changed, each at
+    its own pace, all of them again when asked.
+  - `BoardModel`: the computer's side. Keeps the newest section, notices a
+    missing frame, and runs the transport on between two of them.
+  - `LiveSongEngine`, `LiveSequencer`, `LiveSampleTools`: `ISongEngine`, the
+    pattern sequencer and the sample tools as a model of the board shows them,
+    so the same apps run on them unchanged. What would change something is
+    refused.
+  - `CardWire.hpp`, `CardServer`: the card's files for that computer (SysEx
+    `7D 1F 0E`): listed, read in parts with a CRC, and every change told. A
+    platform calls `written()` / `removed()` where files are closed. No message
+    writes. 50 kB of PSRAM, only while a computer follows.
+  - `InputWire.hpp`: that computer's pointer, encoder, power button and pads as
+    frames (SysEx `7D 1F 0D`), one an input, each checked where it is read.
+  - `Place`: where in an app the CrossPad is, up to 170 bytes of the app's own, for
+    a computer that did not see how it got there. `Sockets` (with `LiveSockets`):
+    its jacks, microphones and their levels behind the interfaces the Mixer reads.
+    `Apps`: what its home screens offer.
+  - `CardServer` answers for one file that is not on the card, the firmware's Help
+    (`/crosspad/help.md`).
+  - `writeDraft()`: the open kit's edits, as a file of their own
+    (`/crosspad/.live/kit.json`), for a computer that did not see them made.
+  - `setCardReadOnly()`: kits, songs, patterns and their backgrounds write
+    nothing to the card. Off unless a program sets it.
+- `CrosspadSettings::computerControl` (on): whether a computer that follows this
+  CrossPad may operate it. One for every firmware on the device.
+- `IKitManager::writeKitCopy()`, `SongScenes::reread()`,
+  `ISongEngine::clipsCame()`: what a program needs whose card is written by
+  another.
+- `ILedStrip::getPixel()`: the colour last set. Black where a platform does not
+  keep it.
+
+### Fixed
+
+- A song's waveform on a read-only card: a take without its `.pk` stopped every
+  waveform behind it.
+
 ## 2.64.0 — 2026-12-22
 
 ### Added

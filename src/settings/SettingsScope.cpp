@@ -4,7 +4,7 @@
 namespace crosspad {
 
 SharedSettingsSnapshot captureSharedSettings(const CrosspadSettings& s) {
-    return { s.stm, s.LCDbrightness, s.usbAudioEnabled, s.usbSerialGuard,
+    return { s.stm, s.LCDbrightness, s.usbAudioEnabled, s.usbSerialGuard, s.computerControl,
              s.wireless.enableBLE, s.audioEngine.sampleRate,
              s.midiClockSource, s.midiClockFallback };
 }
@@ -14,6 +14,7 @@ void restoreSharedSettings(CrosspadSettings& s, const SharedSettingsSnapshot& sn
     s.LCDbrightness = snap.LCDbrightness;
     s.usbAudioEnabled = snap.usbAudioEnabled;
     s.usbSerialGuard = snap.usbSerialGuard;
+    s.computerControl = snap.computerControl;
     s.wireless.enableBLE = snap.enableBLE;
     s.audioEngine.sampleRate = snap.sampleRate;
     s.midiClockSource = snap.midiClockSource;

@@ -319,3 +319,23 @@ TEST_CASE("song scenes: a platform without a song engine keeps the one file", "[
     REQUIRE(scenes.currentFile() == card.legacy());
     REQUIRE(seq.eventCount() == 1);
 }
+
+TEST_CASE("song scenes: a file somebody else wrote is read anew when asked", "[song][scenes]") {
+    Card card("scenes_reread");
+    Rig rig;
+    const std::string dir = card.song("one"), file = dir + "/" + SequenceStore::fileName();
+    writeScenes(file, 3);
+    rig.open(dir);
+    rig.scenes.sweep(card.str());
+    writeScenes(file, 7);
+    rig.scenes.sweep(card.str());
+    uint32_t ticks = 0;
+    uint8_t pad = 0, vel = 0;
+    REQUIRE(rig.seq.eventAtTicks(0, 0, ticks, pad, vel));
+    CHECK(pad == 3);
+    rig.scenes.reread();
+    rig.scenes.sweep(card.str());
+    REQUIRE(rig.seq.eventAtTicks(0, 0, ticks, pad, vel));
+    CHECK(pad == 7);
+    CHECK_FALSE(rig.seq.dirty());
+}

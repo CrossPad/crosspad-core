@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "crosspad/live/ReadOnly.hpp"
 #include <crosspad/kit/PortableKitLoader.hpp>
 #include <new>
 #include <crosspad/kit/KitPathUtils.hpp>
@@ -153,7 +154,7 @@ bool PortableKitLoader::saveKitInfo(int id, const KitInfo& meta) {
     onCard->author      = meta.author;
     onCard->description = meta.description;
     onCard->bpm         = meta.bpm;
-    if (!writeKitJson(toFsPath(entry.path), *onCard)) return false;
+    if (!save(*onCard)) return false;
 
     /* The listed entry says the same as the file now -- without taking the
      * parsed pads of a kit that is loaded, which onCard holds its own copy of. */
@@ -186,6 +187,7 @@ bool PortableKitLoader::removeKit(int id) {
         if (kits_[i].path.compare(0, under.size(), under) == 0) return false;
     }
 
+    if (live::cardReadOnly()) { kits_[id] = KitInfo{}; return true; }
     /* Everything under it, ".fx" -- the copies rendered for its pads -- too. */
     if (!getFileSystem().removeTree(toFsPath(dir))) return false;
     kits_[id] = KitInfo{};     // blanked, not erased: every id and pointer holds
@@ -274,7 +276,18 @@ void PortableKitLoader::releaseParsedPads(KitInfo& kit) {
 }
 
 bool PortableKitLoader::saveKit(const KitInfo& kit) {
-    return writeKitJson(toFsPath(kit.path), kit);
+    return save(kit);
+}
+
+bool PortableKitLoader::save(const KitInfo& kit) {
+    if (live::cardReadOnly()) return true;   // edited in memory; the CrossPad shown here writes it
+    if (!writeKitJson(toFsPath(kit.path), kit)) return false;
+    kit_saved_notify(kit.path);
+    return true;
+}
+
+bool PortableKitLoader::writeKitCopy(const KitInfo& kit, const std::string& kitJsonPath) {
+    return writeKitJson(toFsPath(kitJsonPath), kit);
 }
 
 // ── IKitManager ─────────────────────────────────────────────────────────────
@@ -430,7 +443,6 @@ bool PortableKitLoader::writeKitJson(const std::string& path,
         return false;
     }
     std::remove(bak.c_str());
-    kit_saved_notify(toLogicalPath(path));
     return true;
 }
 

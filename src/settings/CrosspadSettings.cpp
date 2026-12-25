@@ -52,6 +52,7 @@ void CrosspadSettings::loadFrom(IKeyValueStore& store) {
      * boots with — the constructor value is overwritten by this load(). */
     usbAudioEnabled          = store.readBool("cfg_audio", "usb_audio", true);
     usbSerialGuard           = store.readBool("cfg_audio", "usb_guard", true);
+    computerControl          = store.readBool("cfg_audio", "pc_control", true);
     usbAudioPreset           = store.readU8("cfg_audio", "usb_preset", 0);
     usbAudioGainDb           = store.readU8("cfg_audio", "usb_gain_db", 0);
     {
@@ -213,6 +214,7 @@ void CrosspadSettings::saveTo(IKeyValueStore& store) {
     store.saveBool("cfg_audio", "engine_en", AudioEngineEnabled);
     store.saveBool("cfg_audio", "usb_audio", usbAudioEnabled);
     store.saveBool("cfg_audio", "usb_guard", usbSerialGuard);
+    store.saveBool("cfg_audio", "pc_control", computerControl);
     store.saveU8("cfg_audio", "usb_preset", usbAudioPreset);
     store.saveU8("cfg_audio", "usb_gain_db", usbAudioGainDb);
     {

@@ -70,6 +70,15 @@ public:
         return false;
     }
 
+    /// The other way: @p kit written to @p kitJsonPath, for somebody else to
+    /// read. No kit's saving: nobody is told, and @p kit keeps its edits.
+    virtual bool writeKitCopy(const KitInfo& kit, const std::string& kitJsonPath)
+    {
+        (void)kit;
+        (void)kitJsonPath;
+        return false;
+    }
+
     /// Take a kit.json written since the last scan into the list, so it is
     /// there without a restart; its id, or -1 when the list is full or the
     /// file will not parse. A path already in the list returns its id.

@@ -21,6 +21,7 @@
 // Stop can never hand the render a ring that is being freed.
 
 #include "SongEngineImpl.hpp"
+#include "crosspad/live/ReadOnly.hpp"
 
 namespace crosspad {
 
@@ -282,7 +283,7 @@ bool SongEngine::Impl::requestTaken(bool streaming) const {
 
 bool SongEngine::Impl::requestWaiting(bool streaming) const {
     return requestTaken(streaming) ||
-           (!streaming && relinkReq_.load() && p.storageReady()) ||
+           (!streaming && relinkReq_.load() && !live::cardReadOnly() && p.storageReady()) ||
            (!streaming && ctxPending_.load() && p.storageReady());
 }
 
@@ -325,6 +326,7 @@ bool SongEngine::requestClips() { return impl_->requestClips(); }
 std::vector<ClipInfo> SongEngine::clips() { return impl_->clips(); }
 uint32_t SongEngine::listGeneration() const { return impl_->listGeneration(); }
 uint32_t SongEngine::openGeneration() const { return impl_->openGeneration(); }
+void SongEngine::clipsCame() { impl_->clipsCame(); }
 bool SongEngine::bounceScene(uint8_t scene, uint8_t track) { return impl_->bounceScene(scene, track); }
 bool SongEngine::bounceSeqTrack(uint8_t track) { return impl_->bounceSeqTrack(track); }
 bool SongEngine::freezeTrack(uint8_t track) { return impl_->freezeTrack(track); }

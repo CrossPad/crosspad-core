@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "crosspad/live/ReadOnly.hpp"
 #include "crosspad/song/SongScenes.hpp"
 
 #include "crosspad/kit/KitPathUtils.hpp"
@@ -58,6 +59,7 @@ std::string SongScenes::wantedFile(const std::string& cardRoot, bool& hasSeqTrac
 bool SongScenes::save(const char* why)
 {
     if (current_.empty()) return false;
+    if (live::cardReadOnly()) { seq_.clearDirty(); return true; }
     const bool ok = SequenceStore::save(seq_, current_);
     if (ok) {
         seq_.clearDirty();
@@ -112,7 +114,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
         }
         setCurrent(path);
     }
-    if (first) {
+    if (first && !live::cardReadOnly()) {
         if (FILE* f = std::fopen(mark.c_str(), "w")) std::fclose(f);
     }
 }
@@ -159,6 +161,10 @@ void SongScenes::sweep(const std::string& cardRoot)
         return;
     }
     if (current_.empty()) return;
+    if (reread_.exchange(false, std::memory_order_acquire) && SequenceStore::load(seq_, current_)) {
+        seq_.clearDirty();
+        return;
+    }
 
     const bool forced = saveNow_.exchange(false, std::memory_order_acquire);
     if (!forced && !seq_.dirty()) return;

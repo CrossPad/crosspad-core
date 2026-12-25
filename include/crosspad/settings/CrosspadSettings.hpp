@@ -119,6 +119,9 @@ public:
     /// file plane, so an unknown computer should not get it unattended. The
     /// switch back to audio, the Settings dropdown and CDC USB_DEFAULT never ask.
     bool usbSerialGuard;
+    /// The computer that shows this CrossPad (crosspad/live/) may also play and
+    /// operate it: InputWire.hpp.
+    bool computerControl;
     /// What the USB host records, as an index into the platform's route preset
     /// table (0 = built-in microphones). Re-applied at boot so a device set up
     /// once keeps recording the same source. 0x7F means the routing was put
@@ -168,6 +171,7 @@ private:
         AudioEngineEnabled = true;
         usbAudioEnabled = true;    // UAC2 by default; console/OTA need the CDC profile
         usbSerialGuard = true;     // a host must be allowed on the device before it gets CDC
+        computerControl = true;    // the computer that shows this CrossPad may operate it too
         usbAudioPreset = 0;        // built-in microphones
         usbAudioGainDb = 0;        // unity; the bus is what the speakers get
         recorderAutoTrim = false;  // the ends, as the Recorder has always opened

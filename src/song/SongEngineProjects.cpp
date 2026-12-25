@@ -3,6 +3,7 @@
 // SongEngine, the projects: open, rename, delete, save, the lists of projects and clips, waveform peaks.
 // The state is SongEngine::Impl (SongEngineImpl.hpp); the worker loop is in SongEngine.cpp.
 
+#include "crosspad/live/ReadOnly.hpp"
 #include "SongEngineImpl.hpp"
 
 namespace crosspad {
@@ -82,6 +83,15 @@ bool SongEngine::Impl::clipPeaks(const std::string& file, ClipPeaks& out) {
     }
     if (ensureWorker()) p.wake();
     return false;
+}
+
+void SongEngine::Impl::clipsCame() {
+    {
+        std::lock_guard<std::mutex> l(peaksMutex_);
+        for (const std::string& file : peaksMissing_) peaks_.erase(file);
+        peaksMissing_.clear();
+    }
+    peaksGen_.fetch_add(1);
 }
 
 /// Why a playing song can be silent: the published gains the worker
@@ -232,9 +242,10 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
     const std::string dir = root + "/" + name;
     /* An element's folder is two down: the library's, then its own. */
     const size_t slash = name.find('/');
-    if (!fsx::makeDir(root) ||
+    /* Read only, a song that is not here opens empty under its name, and stays off the card. */
+    if (!live::cardReadOnly() && (!fsx::makeDir(root) ||
         (slash != std::string::npos && !fsx::makeDir(root + "/" + name.substr(0, slash))) ||
-        !fsx::makeDir(dir) || !fsx::makeDir(dir + "/" + AudioSong::clipsDir())) {
+        !fsx::makeDir(dir) || !fsx::makeDir(dir + "/" + AudioSong::clipsDir()))) {
         return SongOpState::Failed;
     }
     AudioSong fresh;
@@ -286,7 +297,7 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
     relinkReq_.store(true);
     forgetElements();
     opened_ = true;
-    if (remember) p.saveCurrent(name);
+    if (remember && !live::cardReadOnly()) p.saveCurrent(name);
     {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
         p.songOpened(song_);
@@ -379,6 +390,7 @@ void SongEngine::Impl::doSave() {
         if (!opened_) return;
         copy = song_;
     }
+    if (live::cardReadOnly()) return;   // the CrossPad shown here saves its own
     const int64_t t0 = p.nowUs();
     if (p.storageReady() && !copy.save()) logf(true, "song.json not written");
     dbgMax(dbgSaveMaxUs_, p.nowUs() - t0);
@@ -412,6 +424,15 @@ void SongEngine::Impl::doPeaks() {
      * of its audio, and a screen has to be able to say so. */
     const bool here = fsx::fileInfo(wav, bytes, modified);
     if (!here) logf(false, "clip %s has no file in clips/", file.c_str());
+    /* Of a sample still on its way from the CrossPad shown here, its waveform may have come. */
+    if (!here && live::cardReadOnly()) {
+        if (std::FILE* f = std::fopen(cache.c_str(), "rb")) {
+            uint8_t h[12] = {};
+            if (std::fread(h, 1, sizeof h, f) == sizeof h) bytes = h[8] | h[9] << 8 | h[10] << 16 | (uint32_t)h[11] << 24;
+            std::fclose(f);
+            loadPeaks(cache, bytes, *values);
+        }
+    }
     if (here && !loadPeaks(cache, bytes, *values)) {
         if (!readPeaks(wav, *values)) return;
         if (!values->empty()) savePeaks(dir, cache, bytes, *values);
@@ -420,7 +441,7 @@ void SongEngine::Impl::doPeaks() {
         std::lock_guard<std::mutex> l(peaksMutex_);
         if (dir != peaksDir_) return;           // another project opened meanwhile
         peaks_[file] = std::move(values);
-        if (here) peaksMissing_.erase(file);
+        if (here || !peaks_[file]->empty()) peaksMissing_.erase(file);
         else      peaksMissing_.insert(file);
         peaksWanted_.erase(std::remove(peaksWanted_.begin(), peaksWanted_.end(), file), peaksWanted_.end());
     }
@@ -484,7 +505,7 @@ bool SongEngine::Impl::loadPeaks(const std::string& path, uint64_t wavBytes, std
 
 void SongEngine::Impl::savePeaks(const std::string& dir, const std::string& path, uint64_t wavBytes,
                                  const std::vector<uint8_t>& v) {
-    if (!fsx::makeDir(dir + "/" + kPeaksDir)) return;
+    if (live::cardReadOnly() || !fsx::makeDir(dir + "/" + kPeaksDir)) return;
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return;
     const uint32_t b = (uint32_t)wavBytes, n = (uint32_t)v.size();

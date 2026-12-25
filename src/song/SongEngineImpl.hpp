@@ -137,6 +137,11 @@ inline bool isFile(const std::string& p, uint64_t atLeast = 0)
     FileStat st;
     return fs().stat(p.c_str(), &st) == FsStat::Found && !st.isDir && st.size >= atLeast;
 }
+inline bool isFolder(const std::string& p)
+{
+    FileStat st;
+    return fs().stat(p.c_str(), &st) == FsStat::Found && st.isDir;
+}
 /// @p p's size, and when it was last written in unix seconds.
 inline bool fileInfo(const std::string& p, uint64_t& bytes, int64_t& modified)
 {
@@ -669,6 +674,7 @@ struct SongEngine::Impl {
     std::vector<ClipInfo> clips();
     uint32_t listGeneration() const { return listGen_.load(); }
     uint32_t openGeneration() const { return openGen_.load(); }
+    void clipsCame();
     uint32_t playEndBars();
     bool bounceSeqTrack(uint8_t track);
     bool freezeTrack(uint8_t track);

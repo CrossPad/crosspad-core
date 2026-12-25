@@ -26,6 +26,10 @@ public:
     /// Push buffered colors to the strip
     virtual void refresh() = 0;
 
+    /// The colour set last; black on a strip that does not keep it. Not
+    /// locked: a frame half written shows for a moment.
+    virtual RgbColor getPixel(uint16_t /*idx*/) const { return {}; }
+
     /// Number of LEDs on the strip
     virtual uint16_t getPixelCount() const = 0;
 

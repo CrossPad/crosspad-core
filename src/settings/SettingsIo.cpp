@@ -140,6 +140,7 @@ SettingsIoResult settingsExportAll(const CrosspadSettings& s, const char* path) 
     out["AudioEngineEnabled"] = s.AudioEngineEnabled;
     out["usbAudioEnabled"] = s.usbAudioEnabled;
     out["usbSerialGuard"] = s.usbSerialGuard;
+    out["computerControl"] = s.computerControl;
     out["usbAudioPreset"] = s.usbAudioPreset;
     out["usbAudioGainDb"] = s.usbAudioGainDb;
     out["recorderAutoTrim"] = s.recorderAutoTrim;
@@ -203,6 +204,7 @@ SettingsIoResult settingsImportAll(CrosspadSettings& s, const char* path) {
     tmp->AudioEngineEnabled = in["AudioEngineEnabled"] | tmp->AudioEngineEnabled;
     tmp->usbAudioEnabled = in["usbAudioEnabled"] | tmp->usbAudioEnabled;
     tmp->usbSerialGuard = in["usbSerialGuard"] | tmp->usbSerialGuard;
+    tmp->computerControl = in["computerControl"] | tmp->computerControl;
     tmp->usbAudioPreset = in["usbAudioPreset"] | tmp->usbAudioPreset;
     tmp->usbAudioGainDb = in["usbAudioGainDb"] | tmp->usbAudioGainDb;
     /* A file written before this key keeps whatever the unit has, which for an

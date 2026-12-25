@@ -337,6 +337,9 @@ public:
     /// Moves each time a song is opened, the same one reopened too: what was
     /// held for the song open until now (a playhead) is not this one's.
     virtual uint32_t openGeneration() const { return 0; }
+    /// Files came into the open song from outside: a clip that had none is
+    /// looked for again.
+    virtual void clipsCame() {}
     /// Rename the open project's folder; editState() says how it went
     /// (Failed: the name is taken or not one a folder can have).
     virtual bool requestRename(const std::string& name) { (void)name; return false; }
