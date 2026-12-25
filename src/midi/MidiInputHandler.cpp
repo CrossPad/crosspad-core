@@ -12,6 +12,10 @@ MidiPortScope::MidiPortScope(MidiPort port) : outer_(t_port) { t_port = port; }
 MidiPortScope::~MidiPortScope() { t_port = outer_; }
 MidiPort MidiPortScope::current() { return t_port; }
 
+static uint16_t sounding(uint8_t note, uint8_t channel) {
+    return static_cast<uint16_t>(0x8000 | (channel & 0x0F) << 8 | (note & 0x7F));
+}
+
 void MidiInputHandler::init(PadManager& padManager, IEventBus& eventBus,
                              CrosspadSettings* settings) {
     padManager_ = &padManager;
@@ -101,6 +105,14 @@ void MidiInputHandler::handleSampleAftertouch(uint8_t channel, uint8_t note, uin
         out->sendAftertouch(note, pressure, channel);
 }
 
+void MidiInputHandler::handlePadPressure(uint8_t pad, uint8_t pressure) {
+    if (pad >= 16) return;
+    const uint16_t hit = bleNote_[pad].load(std::memory_order_relaxed);
+    if (!hit) return;
+    if (IMidiOutput* out = bleForward())
+        out->sendAftertouch(hit & 0x7F, pressure, (hit >> 8) & 0x0F);
+}
+
 void MidiInputHandler::handleSamplePitchBend(uint8_t channel, int16_t value) {
     if (IMidiOutput* out = bleForward())
         out->sendPitchBend(value, channel);
@@ -138,10 +150,18 @@ void MidiInputHandler::toKeypadPorts(Send send) {
 }
 
 void MidiInputHandler::sendNoteOn(uint8_t note, uint8_t velocity, uint8_t channel) {
+    const uint8_t pad = padManager_ ? padManager_->fingerPadInHand() : 0xFF;
+    if (pad < 16 && settings_)
+        bleNote_[pad].store(settings_->keypad.send2BLE ? sounding(note, channel) : 0, std::memory_order_relaxed);
     toKeypadPorts([=](IMidiOutput& out) { out.sendNoteOn(note, velocity, channel); });
 }
 
 void MidiInputHandler::sendNoteOff(uint8_t note, uint8_t velocity, uint8_t channel) {
+    const uint8_t pad = padManager_ ? padManager_->fingerPadInHand() : 0xFF;
+    if (pad < 16) {
+        uint16_t was = sounding(note, channel);
+        bleNote_[pad].compare_exchange_strong(was, 0, std::memory_order_relaxed);
+    }
     toKeypadPorts([=](IMidiOutput& out) { out.sendNoteOff(note, velocity, channel); });
 }
 

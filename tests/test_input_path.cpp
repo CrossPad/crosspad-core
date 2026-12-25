@@ -235,6 +235,44 @@ TEST_CASE("input path: a note is not sent back to the port it came from", "[inpu
     }
 }
 
+TEST_CASE("input path: pressure goes to BLE on the note its hit went out with", "[input-path]") {
+    Rig r;
+    r.settings->keypad.send2BLE = true;
+    test::RecordingMidiOutput ble;
+    MidiInputHandler router;
+    router.init(r.p.padManager, r.p.eventBus, r.settings);
+    router.setBleOutput(&ble);
+    r.midiOut(router);
+    auto logic = std::make_shared<PressLogic>();   // a kit whose pad 4 plays note 62 on channel 10
+    logic->press = [&](PadManager&, uint8_t, uint8_t v) { router.sendNoteOn(62, v, 9); };
+    logic->release = [&](PadManager&, uint8_t) { router.sendNoteOff(62, 0, 9); };
+    r.base(logic);
+
+    router.handlePadPressure(4, 50);
+    CHECK(ble.count() == 0);   // no hit, no note to press on
+
+    r.p.padManager.handlePadPress(4, 90);
+    router.handlePadPressure(4, 50);
+    REQUIRE(ble.count() == 2);
+    CHECK(ble.msgs[1].type == Msg::Aftertouch);
+    CHECK(ble.msgs[1].note == 62);
+    CHECK(ble.msgs[1].channel == 9);
+    CHECK(ble.msgs[1].value == 50);
+
+    // The pattern's hit on the pad is not the finger's note.
+    logic->press = [&](PadManager&, uint8_t, uint8_t v) { router.sendNoteOn(70, v, 9); };
+    r.p.padManager.handlePadPress(4, 90, EventSource::SequencerCallback);
+    ble.clear();
+    router.handlePadPressure(4, 51);
+    REQUIRE(ble.count() == 1);
+    CHECK(ble.msgs[0].note == 62);
+
+    r.p.padManager.handlePadRelease(4);
+    ble.clear();
+    router.handlePadPressure(4, 20);
+    CHECK(ble.count() == 0);
+}
+
 TEST_CASE("input path: pressure by note lights nothing", "[input-path]") {
     Rig r;
     r.p.padManager.handlePadPress(0, 90);

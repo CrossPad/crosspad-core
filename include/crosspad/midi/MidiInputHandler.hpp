@@ -2,6 +2,7 @@
 #pragma once
 #include "crosspad/midi/IMidiOutput.hpp"
 #include "crosspad/midi/MidiPort.hpp"
+#include <atomic>
 #include <cstdint>
 
 namespace crosspad {
@@ -68,6 +69,11 @@ public:
     void handleSampleControlChange(uint8_t channel, uint8_t controller, uint8_t value);
     void handleSampleAftertouch(uint8_t channel, uint8_t note, uint8_t pressure);
     void handleSamplePitchBend(uint8_t channel, int16_t value);
+
+    /// Pressure of a finger on @p pad, to BLE (Midi2BLE): on the note and
+    /// channel that finger's hit went out with, whatever the kit or the pad
+    /// logic made of it. Nothing when the hit sent BLE no note, or it is over.
+    void handlePadPressure(uint8_t pad, uint8_t pressure);
     void handleSampleProgramChange(uint8_t channel, uint8_t program);
 
     // ── IMidiOutput (pad output routing via settings) ──────────────────
@@ -97,6 +103,9 @@ private:
     IMidiOutput*      stm32Output_  = nullptr;
     IMidiOutput*      usbOutput_    = nullptr;
     IMidiOutput*      bleOutput_    = nullptr;
+    /// Per pad: the note a finger's hit has sounding over BLE, as
+    /// 0x8000 | channel << 8 | note; 0 = none.
+    std::atomic<uint16_t> bleNote_[16] = {};
 };
 
 /// Platform-injected singleton accessor (defined in CrosspadPlatform.cpp)
