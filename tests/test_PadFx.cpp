@@ -303,6 +303,79 @@ TEST_CASE("PadFx: a tape stop hit again while it lets go does not click", "[padf
     CHECK_FALSE(r.fx.busy());
 }
 
+TEST_CASE("PadFx: a 4 s low pass glides evenly, turns round where it is, and ends out of the way", "[padfx][dsp]")
+{
+    PadFx lp = PadFx::defaults(PadFxType::LowPass);
+    lp.ms = 4000;
+    {
+        PadFx c = lp;
+        c.clamp();
+        REQUIRE(c == lp);                // a kit may ask for it
+    }
+    // 18 kHz to 500 Hz in even steps of pitch: when the cutoff passes a tone, it is 1/k = 0.77 (-2.3 dB) of itself.
+    for (const double hz : {8000.0, 3000.0, 1000.0}) {
+        const double due = 4.0 * std::log(18000.0 / hz) / std::log(18000.0 / 500.0);
+        const auto passes = [&](const std::vector<float>& v, bool down) {
+            const auto w = static_cast<size_t>(0.01 * kRate);
+            for (size_t i = 0; i + w < v.size(); i += w) {
+                const bool under = peak(v, i, i + w) < 0.5f * 0.77f;
+                if (under == down) return static_cast<double>(i) / kRate;
+            }
+            return -1.0;
+        };
+        Rig r;
+        const float own = 2.0f * 3.14159265f * static_cast<float>(hz) / kRate * 0.5f;
+        r.fx.set(lp, true);
+        const auto closing = r.run(4.1f, tone(hz));
+        r.fx.set(lp, false);
+        const auto opening = r.run(3.9f, tone(hz));
+        CHECK(r.fx.busy());              // not there yet: opening takes the 4 s too
+        r.run(0.15f, tone(hz));
+        CHECK_FALSE(r.fx.busy());
+        INFO(hz << " Hz: due " << due << " s, closing " << passes(closing, true) << ", opening " << passes(opening, false));
+        CHECK(std::fabs(passes(closing, true) - due) < 0.12);
+        CHECK(std::fabs(passes(opening, false) - (4.0 - due)) < 0.12);
+        CHECK(step(closing) < own * 1.05f);
+        CHECK(step(opening) < own * 1.05f);
+    }
+    // Pressed again after 1.5 s: open again 1.5 s later, the level never jumping on the way.
+    Rig r;
+    r.fx.set(lp, true);
+    auto all = r.run(1.5f, tone(3000));
+    const float turn = peak(all, all.size() - 441);
+    r.fx.set(lp, false);
+    const auto back = r.run(1.4f, tone(3000));
+    CHECK(std::fabs(db(peak(back, 0, 441) / turn)) < 0.3f);
+    CHECK(r.fx.busy());
+    all.insert(all.end(), back.begin(), back.end());
+    const auto end = r.run(0.2f, tone(3000));
+    all.insert(all.end(), end.begin(), end.end());
+    CHECK_FALSE(r.fx.busy());
+    CHECK(step(all) < 2.0f * 3.14159265f * 3000.0f / kRate * 0.5f * 1.05f);
+}
+
+TEST_CASE("PadFx: a tape stop of 450 ms stands after 450 ms, and lets go as fast as any", "[padfx][dsp]")
+{
+    Rig r;
+    PadFx ts = PadFx::defaults(PadFxType::TapeStop);
+    ts.ms = 450;
+    r.run(0.1f, tone(1000));
+    r.fx.set(ts, true);
+    const auto stop = r.run(0.6f, tone(1000));
+    const auto ms = [](int m) { return static_cast<size_t>(m * kRate / 1000); };
+    const float mid = pitch(stop, ms(175), ms(275));
+    INFO("half way " << mid << " Hz");
+    CHECK((mid > 450.0f && mid < 550.0f));
+    CHECK(peak(stop, ms(400), ms(440)) > 0.0f);
+    CHECK(peak(stop, ms(452)) == 0.0f);
+    const float own = 2.0f * 3.14159265f * 1000.0f / kRate * 0.5f;
+    CHECK(step(stop) < own * 1.05f);
+    r.fx.set(ts, false);
+    const auto back = r.run(0.1f, tone(1000));
+    CHECK(step(back) < own * 1.2f);
+    CHECK(std::fabs(peak(back, ms(17), ms(40)) - 0.5f) < 0.01f);   // the 15 ms back do not follow the run-down
+    CHECK_FALSE(r.fx.busy());
+}
 TEST_CASE("PadFx: a kill ends everything in a few ms, and the next use is clean", "[padfx][dsp]")
 {
     Rig r;
