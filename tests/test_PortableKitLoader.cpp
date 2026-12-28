@@ -178,6 +178,26 @@ TEST_CASE("a kit scan short of memory lists the kits there is room for", "[kit]"
     CHECK(loader.getKitCount() == kOnCard);
 }
 
+TEST_CASE("a kit.json with more text than there is memory is left out, the others are listed", "[kit]")
+{
+    Card card("kitroom_long_text");
+    card.kit("A");
+    card.kit("B");
+    const std::string big = card.kit("BIG");
+    std::ofstream(card.root + big) << "{\"name\":\"BIG\",\"description\":\"" << std::string(60000, 'x')
+                                   << "\",\"pads\":[]}";
+    PortableKitLoader loader(card.root);
+    {
+        SmallHeap heap(100000);
+        loader.scanKits(kKits);
+        CHECK(loader.getKitCount() == 2);
+        CHECK(loader.findKitIdByPath(big) == -1);
+        CHECK(loader.addKit(big) == -1);
+    }
+    loader.scanKits(kKits);
+    CHECK(loader.getKitCount() == 3);
+}
+
 TEST_CASE("heapHasRoom asks the heap", "[heap]")
 {
     CHECK(crosspad::heapHasRoom(0));

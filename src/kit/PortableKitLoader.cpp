@@ -402,6 +402,11 @@ bool PortableKitLoader::readKitJson(const std::string& path, KitInfo& kit,
         return false;
     }
 
+    /* A card can hold any kit.json, one with 64 kB in each of its texts too.
+     * The document takes it without a throw, the KitInfo's strings do not, and
+     * the scan reads it at every boot: such a kit is left out of the list. */
+    if (!parsePads && !scanRoom(2 * measureJson(doc))) return false;
+
     // Not kit.path: the caller sets that to the logical path.
     kit_parse_metadata(kit, doc);
 
