@@ -9,7 +9,7 @@ class WirelessSettings {
 public:
     bool enableWiFi;
     bool enableBLE;
-    bool enableRemote;  ///< WiFi remote management (MQTT through crosspad.app); holds WiFi, so BLE is off while it runs
+    bool enableRemote;  ///< WiFi remote management (MQTT through crosspad.app); off until the user turns it on: it holds WiFi, so BLE is off while it runs
     bool enableOSC;
     bool enableOSCServer;
     bool enableUDP;
@@ -27,7 +27,7 @@ public:
     WirelessSettings() {
         enableWiFi = false;
         enableBLE = false;
-        enableRemote = true;
+        enableRemote = false;
         enableOSC = false;
         enableOSCServer = true;
         enableUDP = true;

@@ -164,24 +164,31 @@ TEST_CASE("CrosspadSettings: encoder speed-up round-trips, defaults to editing, 
     settings->encoderAccel = EncoderAccel::Edit;
 }
 
-TEST_CASE("CrosspadSettings: enableRemote persists in NVS, missing key means on", "[settings][remote]") {
+TEST_CASE("CrosspadSettings: enableRemote persists in NVS, missing key means off", "[settings][remote]") {
     auto* settings = CrosspadSettings::getInstance();
 
     test::MemoryKVStore empty;
     empty.init();
-    settings->wireless.enableRemote = false;
+    settings->wireless.enableRemote = true;
     settings->loadFrom(empty);
-    REQUIRE(settings->wireless.enableRemote == true);   // a board that never saved it
+    REQUIRE(settings->wireless.enableRemote == false);   // a board that never saved it
+
+    test::MemoryKVStore older;
+    older.init();
+    older.saveBool("cfg_wireless", "remote", true);      // written by every save up to 2.65.0
+    settings->wireless.enableRemote = true;
+    settings->loadFrom(older);
+    REQUIRE(settings->wireless.enableRemote == false);
 
     test::MemoryKVStore store;
     store.init();
-    settings->wireless.enableRemote = false;
-    settings->saveTo(store);
     settings->wireless.enableRemote = true;
+    settings->saveTo(store);
+    settings->wireless.enableRemote = false;
     settings->loadFrom(store);
-    REQUIRE(settings->wireless.enableRemote == false);
+    REQUIRE(settings->wireless.enableRemote == true);
 
-    settings->wireless.enableRemote = true;   // leave the singleton as found
+    settings->wireless.enableRemote = false;   // leave the singleton as found
 }
 
 TEST_CASE("CrosspadSettings: the output queue survives a reboot and a corrupt value does not", "[settings]") {
