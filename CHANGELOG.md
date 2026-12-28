@@ -6,6 +6,21 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.66.0 — 2026-12-29
+
+### Added
+
+- `crosspad/util/HeapRoom.hpp`: `heapHasRoom()`, asked before a container grows
+  by what a card holds.
+
+### Changed
+
+- Nothing in core throws or catches any more, so a board can be built without
+  C++ exceptions (their tables were 264 kB of its image, and of its PSRAM). The
+  kit scan asks for memory first and lists what fits, as before.
+- `RGBCallbackManager` calls its callbacks directly: one that throws is no
+  longer swallowed.
+
 ## 2.65.0 — 2026-12-23
 
 ### Added
