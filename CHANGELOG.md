@@ -6,6 +6,19 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.66.0 — 2026-12-26
+
+### Added
+
+- `sampler/PadFx.hpp`: a pad of a kit can be an effect over what the others
+  play instead of a sound of its own -- `kit.json` `"source": "fx"` and an
+  `fx` block: `lowpass`, `highpass`, `delay`, `tapestop`, each toggled or
+  held. `PadFx` is what the kit says, `PadFxState` which are on,
+  `PadFxChain` the sound. A kit without such pads loads, saves and sounds as
+  before.
+- `dsp/FxDsp.hpp`: the FX Pad app's building blocks (filter, delay line, soft
+  clip), moved here so both use one copy.
+
 ## 2.65.0 — 2026-12-23
 
 ### Added

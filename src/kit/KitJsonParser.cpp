@@ -9,11 +9,9 @@ namespace crosspad {
 
 namespace {
 
-uint8_t clampU8(long v, long lo, long hi) {
-    if (v < lo) v = lo;
-    if (v > hi) v = hi;
-    return static_cast<uint8_t>(v);
-}
+long clampLong(long v, long lo, long hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+uint8_t clampU8(long v, long lo, long hi) { return static_cast<uint8_t>(clampLong(v, lo, hi)); }
 
 /* A pad's "synth" block: a preset to start from, then any key given over it.
  * Hand-written kits can say as little as {"preset": "snare"}. */
@@ -56,6 +54,35 @@ void parseDrum(JsonObjectConst o, DrumSynthParams& d)
     num("drive", d.drive);
     if (edited && named) d.preset = DrumPreset::Custom;
     d.clamp();
+}
+
+/* A pad's "fx" block: its type, and any number over that type's defaults. A
+ * type this version does not know leaves the pad without one. */
+PadFx parseFx(JsonObjectConst o)
+{
+    PadFx f = PadFx::defaults(padFxFromName(o["type"] | ""));
+    if (!f.any()) return f;
+    const char* mode = o["mode"] | "";
+    if (std::strcmp(mode, "toggle") == 0) f.toggle = true;
+    if (std::strcmp(mode, "hold") == 0)   f.toggle = false;
+    f.hz = static_cast<uint16_t>(clampLong(o["hz"] | static_cast<long>(f.hz), 0, 65535));
+    f.ms = static_cast<uint16_t>(clampLong(o["ms"] | static_cast<long>(f.ms), 0, 65535));
+    f.feedback = clampU8(o["feedback"] | static_cast<long>(f.feedback), 0, 255);
+    f.wet = clampU8(o["wet"] | static_cast<long>(f.wet), 0, 255);
+    f.clamp();
+    return f;
+}
+
+void serializeFx(const PadFx& f, JsonObject o)
+{
+    o["type"] = padFxName(f.type);
+    o["mode"] = f.toggle ? "toggle" : "hold";
+    if (f.hz) o["hz"] = f.hz;
+    o["ms"] = f.ms;
+    if (f.type == PadFxType::Delay) {
+        o["feedback"] = f.feedback;
+        o["wet"] = f.wet;
+    }
 }
 
 void serializeDrum(const DrumSynthParams& d, JsonObject o)
@@ -208,7 +235,9 @@ bool kit_parse_pads(KitInfo& kit, JsonDocument& doc)
         pad.attack        = padObj["attack"]        | (uint16_t)0;
         /* "source": "synth" plays the drum synthesizer; the "synth" block is
          * its sound, kept even while the pad plays its samples. */
-        pad.synth = std::strcmp(padObj["source"] | "", "synth") == 0;
+        const char* source = padObj["source"] | "";
+        pad.synth = std::strcmp(source, "synth") == 0;
+        pad.fx = std::strcmp(source, "fx") == 0 ? parseFx(padObj["fx"].as<JsonObjectConst>()) : PadFx();
         if (padObj["synth"].is<JsonObjectConst>()) parseDrum(padObj["synth"].as<JsonObjectConst>(), pad.drum);
         else                                       pad.drum = DrumSynthParams();
 
@@ -317,6 +346,10 @@ bool kit_serialize(const KitInfo& kit, JsonDocument& doc)
         padObj["playbackMode"]  = pad.playbackMode;
         padObj["cycle"]         = pad.cycle;
         if (pad.synth) padObj["source"] = "synth";   // absent: its samples
+        if (pad.fx.any()) {
+            padObj["source"] = "fx";
+            serializeFx(pad.fx, padObj["fx"].to<JsonObject>());
+        }
         /* Written while it plays, or once it was made something else than the
          * default: a pad switched back to samples keeps its sound. */
         if (pad.synth || pad.drum != DrumSynthParams()) serializeDrum(pad.drum, padObj["synth"].to<JsonObject>());

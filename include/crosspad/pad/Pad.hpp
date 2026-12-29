@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "crosspad/sampler/PadFx.hpp"
 #include "crosspad/synth/DrumSynth.hpp"
 
 #ifndef KIT_LOADER_MAX_SAMPLES_PER_PAD
@@ -50,6 +51,9 @@ public:
     /// "source": "synth"). Its samples stay listed, so switching back finds them.
     bool synth = false;
     DrumSynthParams drum;     // the synth's sound, kit.json "synth": {...}
+    /// Not None: the pad plays nothing, it switches this effect over what the
+    /// others play (kit.json "source": "fx"). It wins over synth and samples.
+    PadFx fx;
 
     std::vector<SampleSlot> samples;
     uint8_t sampleCount = 0;
@@ -122,6 +126,7 @@ public:
         playbackMode = source.playbackMode;
         synth = source.synth;
         drum = source.drum;
+        fx = source.fx;
 
         samples.clear();
         sampleCount = 0;
