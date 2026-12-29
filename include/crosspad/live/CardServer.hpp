@@ -77,7 +77,7 @@ private:
 
     void note(CardChange change, const char* path, uint32_t size);
     void release();                    ///< the memory, unless a computer follows (again)
-    void renew();                      ///< the worker's, between two asks: the blocks, empty for a computer that came
+    void renew();                      ///< the worker's, between two asks, mutex_ held: the blocks, empty for a computer that came
     /// The worker's: the computer it works for still follows.
     bool wanted() const { return on() && heard_ == came_.load(); }
     Block* fresh();                    ///< the next block to fill; waits for next() to have sent it. Null: not wanted()

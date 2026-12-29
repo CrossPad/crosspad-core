@@ -185,7 +185,7 @@ void CardServer::list(const Ask& a)
                 flush();                         // the folder's name once more, in a new frame
                 if (!encodeEntry(page, used, sizeof page, head) || !encodeEntry(page, used, sizeof page, e)) {
                     flush();
-                    return wanted();                 // both do not fit in one frame: such a path is left out
+                    return wanted();             // both do not fit in one frame: such a path is left out
                 }
             }
             ++all.size;
@@ -237,7 +237,11 @@ void CardServer::read(const Ask& a, bool send)
 bool CardServer::take(Ask& a, bool getsOnly)
 {
     std::lock_guard<std::mutex> l(mutex_);
-    if (!m_ || !asks_ || (getsOnly && m_->ask[askAt_].message != CardMessage::Get)) return false;
+    if (!m_) return false;
+    /* Under one lock with the ask: one taken for a computer renew() has not heard of is not wanted(), and lost. */
+    if (!getsOnly) renew();
+    else if (heard_ != came_) return false;
+    if (!asks_ || (getsOnly && m_->ask[askAt_].message != CardMessage::Get)) return false;
     a = m_->ask[askAt_];
     askAt_ = (askAt_ + 1) % kAsks;
     --asks_;
@@ -247,7 +251,6 @@ bool CardServer::take(Ask& a, bool getsOnly)
 /* A computer came after one that left: what was read for that one is not sent to this one. */
 void CardServer::renew()
 {
-    std::lock_guard<std::mutex> l(mutex_);
     if (heard_ == came_) return;
     heard_ = came_;
     fill_ = send_ = 0;
@@ -266,7 +269,6 @@ void CardServer::gets()
 bool CardServer::work()
 {
     if (!on()) release();
-    else renew();
     Ask a;
     if (!take(a, false)) return false;
     if (a.message == CardMessage::List) list(a);

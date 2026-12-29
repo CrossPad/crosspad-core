@@ -4,6 +4,7 @@
 #include "crosspad/live/CardServer.hpp"
 #include "crosspad/util/Crc32.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -331,6 +332,32 @@ TEST_CASE("card: a computer comes and goes while the worker works", "[live]")
     end = true;
     worker.join();
     port.join();
+}
+
+TEST_CASE("card: the first question of a computer that came back is answered", "[live]")
+{
+    Card c;
+    c.put("/SONGS/a/x.wav", "0123456789");
+    CardServer server(c.root.string().c_str(), [] { std::this_thread::yield(); });
+    std::atomic<bool> end{false};
+    std::thread worker([&] { while (!end) if (!server.work()) std::this_thread::yield(); });
+    int lost = 0;
+    for (unsigned id = 1; id <= 3000 && !lost; ++id) {
+        uint8_t p[kCardPayload], b[kCardFrame];
+        REQUIRE(server.start());
+        server.onFrame(b, cardFrame(b, CardMessage::Get, id, p, encodeGet(p, 0, 10, "/SONGS/a/x.wav")));
+        const auto late = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (bool answered = false; !answered && !lost;) {
+            CardFrame f;
+            if (const size_t n = server.next(b)) answered = parseCard(b, n, f) && f.id == id && f.message == CardMessage::Done;
+            else if (std::chrono::steady_clock::now() > late) lost = (int)id;
+            else std::this_thread::yield();
+        }
+        server.stop();
+    }
+    end = true;
+    worker.join();
+    CHECK(lost == 0);
 }
 
 TEST_CASE("card: rubbish is no question and no answer", "[live]")
