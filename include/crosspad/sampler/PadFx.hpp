@@ -41,6 +41,8 @@ struct PadFx {
     uint16_t  ms = 0;           ///< filters: the glide; delay: its time; tape stop: the run-down
 
     bool any() const { return type != PadFxType::None; }
+    /// Does it need PadFxChain::attach()'s memory? The filters do not.
+    bool wantsMemory() const { return type == PadFxType::Delay || type == PadFxType::TapeStop; }
     /// What a kit that names only the type gets.
     static PadFx defaults(PadFxType type);
     /// Every number into the range the chain takes.
@@ -153,6 +155,7 @@ private:
     std::atomic<float>    rate_{44100.0f};
     std::atomic<float*>   mem_{nullptr};
     uint32_t              memFloats_ = 0;
+    std::atomic<uint32_t> memGen_{0};           // one up with every attach()
     std::atomic<bool>     inUse_{false};
     std::atomic<uint8_t>  want_{0};
     std::atomic<bool>     kill_{false};
@@ -167,6 +170,8 @@ private:
     Tape   tape_;
     float  out_ = 0.0f;         // a kill's fade: 1 down to 0
     bool   killing_ = false;
+    uint32_t genSeen_ = 0;      // the memory and the rate the effects above run on
+    float    rateSeen_ = 0.0f;
 };
 
 } // namespace crosspad

@@ -147,6 +147,7 @@ uint32_t PadFxChain::floatsFor(uint32_t rate)
 void PadFxChain::attach(float* mem, uint32_t floats)
 {
     memFloats_ = floats;
+    memGen_.fetch_add(1, std::memory_order_relaxed);
     mem_.store(mem, std::memory_order_seq_cst);
 }
 
@@ -194,7 +195,14 @@ void PadFxChain::process(float* io, uint32_t frames)
     inUse_.store(true, std::memory_order_seq_cst);
     float* const mem = mem_.load(std::memory_order_seq_cst);
     const float rate = rate_.load(std::memory_order_relaxed);
-    if (!mem) { echo_ = Echo{}; tape_ = Tape{}; }
+    /* An echo or a tape lives in the memory it began in, at places counted at
+     * the rate it began with: over other memory it would play what is not its
+     * own, at another rate run past the end. */
+    const uint32_t gen = memGen_.load(std::memory_order_relaxed);   // published by mem_
+    if (!mem || gen != genSeen_) { echo_ = Echo{}; tape_ = Tape{}; }
+    if (rate != rateSeen_) forget();
+    genSeen_ = gen;
+    rateSeen_ = rate;
 
     if (kill_.exchange(false, std::memory_order_acq_rel) && !killing_) {
         killing_ = true;

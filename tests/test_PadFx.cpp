@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -402,6 +403,49 @@ TEST_CASE("PadFx: without memory the filters work and the rest does nothing", "[
     CHECK(db(peak(r.run(0.2f, tone(8000))) / 0.5f) < -40.0f);
     const auto in = tone(100);
     CHECK(peak(r.run(0.2f, in)) > 0.45f);        // not stopped by a tape that has none
+}
+
+TEST_CASE("PadFx: memory taken away and given back under a running effect starts it clean", "[padfx][dsp]")
+{
+    // The engine released while an echo rings (a song that lets the kit go):
+    // no block is rendered until the next kit, which brings other memory.
+    for (PadFxType type : {PadFxType::Delay, PadFxType::TapeStop}) {
+        Rig r;
+        r.on(type);
+        r.run(0.7f, tone(440));
+        r.fx.kill();
+        REQUIRE(r.fx.detach() == r.mem.data());
+        std::vector<float> other(r.mem.size(), std::numeric_limits<float>::quiet_NaN());
+        r.fx.attach(other.data(), static_cast<uint32_t>(other.size()));
+        const auto out = r.run(0.1f, silence);
+        CHECK(std::all_of(out.begin(), out.end(), [](float v) { return std::isfinite(v); }));
+        CHECK(peak(out) == 0.0f);
+    }
+}
+
+TEST_CASE("PadFx: a rate that changes under a tape stop stays inside the memory", "[padfx][dsp]")
+{
+    Rig r;
+    const size_t mine = r.mem.size();
+    r.fx.detach();
+    r.mem.resize(mine + 16384, 123.0f);          // past the end: not the chain's
+    r.fx.attach(r.mem.data(), static_cast<uint32_t>(mine));
+    PadFx stop = PadFx::defaults(PadFxType::TapeStop);
+    stop.ms = 1200;
+    r.fx.set(stop, true);
+    r.run(1.16f, tone(440));
+    r.fx.setRate(48000);
+    r.run(0.1f, tone(440));
+    CHECK(std::all_of(r.mem.begin() + mine, r.mem.end(), [](float v) { return v == 123.0f; }));
+}
+
+TEST_CASE("PadFx: only the delay and the tape stop want memory", "[padfx][role]")
+{
+    CHECK_FALSE(PadFx().wantsMemory());
+    CHECK_FALSE(PadFx::defaults(PadFxType::LowPass).wantsMemory());
+    CHECK_FALSE(PadFx::defaults(PadFxType::HighPass).wantsMemory());
+    CHECK(PadFx::defaults(PadFxType::Delay).wantsMemory());
+    CHECK(PadFx::defaults(PadFxType::TapeStop).wantsMemory());
 }
 
 // ── kit.json ─────────────────────────────────────────────────────────────────
