@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/sequencer/SequenceStore.hpp"
 #include "crosspad/platform/IFileSystem.hpp"
-#include "../util/JsonStdio.hpp"
+#include "../util/JsonFile.hpp"
 
 #include <ArduinoJson.h>
 
@@ -11,7 +11,7 @@ namespace crosspad {
 
 bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
 {
-    /* Write beside the real file and rename over it. A card pulled or a board
+    /* Written beside the real file and renamed over it (writeJsonFile). A card pulled or a board
      * reset halfway through then costs the *new* take, never the one already
      * on the card -- an SD write is not atomic and this file is the only copy
      * of every groove on the board.
@@ -21,8 +21,6 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
      * next save corrects. That is deliberate: locking the pattern for the
      * length of a card write would stall the beat, and a wrong velocity in one
      * event is a far smaller price. */
-    const std::string tmp = path + ".tmp";
-
     JsonDocument doc;
     doc["version"] = kVersion;
     doc["ppq"]     = (int)PatternSequencer::kPpq;
@@ -77,24 +75,7 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
         pair.add(reps);
     }
 
-    FILE* file = std::fopen(tmp.c_str(), "w");
-    if (!file) return false;
-    JsonFileWriter out{file};
-    serializeJson(doc, out);
-    if (!closeWritten(file)) { std::remove(tmp.c_str()); return false; }
-
-    /* rename() will not replace a file on FatFs, so the old one steps aside
-     * first -- as .bak, not removed, so there is never a moment with neither. */
-    const std::string bak = path + ".bak";
-    std::remove(bak.c_str());
-    const bool hadOld = std::rename(path.c_str(), bak.c_str()) == 0;
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        if (hadOld) std::rename(bak.c_str(), path.c_str());
-        std::remove(tmp.c_str());
-        return false;
-    }
-    std::remove(bak.c_str());
-    return true;
+    return writeJsonFile(doc, path);
 }
 
 bool SequenceStore::load(PatternSequencer& seq, const std::string& path)
@@ -115,14 +96,16 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
              * the board, every FAT handle taken at boot -- is still somebody's
              * grooves, and must not read as "no scenes". */
             if (getFileSystem().stat(p.c_str(), nullptr) == FsStat::Missing) continue;
-            any = true;
-            continue;
+            /* What a cut save left beside it is older or half of it: not shown
+             * for it, to be saved over it. */
+            return SequenceLoad::Unreadable;
         }
         any = true;
         doc.clear();
         JsonFileReader in(file);
         const DeserializationError err = deserializeJson(doc, in);
         std::fclose(file);
+        if (err == DeserializationError::NoMemory) return SequenceLoad::Unreadable;
         if (err) continue;
         if (doc["version"].as<int>() > kVersion) return SequenceLoad::Unreadable;
         found = true;

@@ -2,6 +2,8 @@
 #include "crosspad/settings/SettingsIo.hpp"
 #include "crosspad/midi/MidiClock.hpp"
 
+#include "../util/JsonFile.hpp"
+
 #include <ArduinoJson.h>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +19,7 @@ constexpr const char* kKindPads = "crosspad-pads";
 // after the call returns.
 constexpr const char* kErrOpen      = "cannot open file";
 constexpr const char* kErrWrite     = "write failed";
+constexpr const char* kErrMemory    = "not enough memory";
 constexpr const char* kErrParse     = "not valid JSON";
 constexpr const char* kErrKind      = "not a CrossPad settings file";
 constexpr const char* kErrVersion   = "file is newer than this firmware";
@@ -60,13 +63,20 @@ long long jsonInt(JsonVariantConst v, long long cur, long long lo, long long hi)
 }
 
 SettingsIoResult writeDoc(const JsonDocument& doc, const char* path) {
-    FILE* f = fopen(path, "w");
+    if (doc.overflowed()) return fail(kErrMemory);
+    // Beside the file and swapped in whole: an export that fails leaves the one before.
+    const std::string tmp = std::string(path) + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "w");
     if (!f) return fail(kErrOpen);
 
     FileWriter w{f};
     size_t written = serializeJson(doc, w);
     bool ioError = ferror(f) != 0;
-    if (fclose(f) != 0 || ioError || written == 0) return fail(kErrWrite);
+    if (fclose(f) != 0 || ioError || written == 0) {
+        remove(tmp.c_str());
+        return fail(kErrWrite);
+    }
+    if (!swapInWritten(tmp, path)) return fail(kErrWrite);
 
     return okResult(kSettingsFileVersion);
 }

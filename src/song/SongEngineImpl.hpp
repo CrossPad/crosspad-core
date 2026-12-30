@@ -72,6 +72,8 @@ constexpr uint32_t kPassedStrikeMs   = 120;
 /// A commit is saved once nothing has been committed for this long: a fader
 /// turned is dozens of commits, and each one a card write under playback.
 constexpr uint32_t kSaveDelayMs      = 400;
+/// A song the card would not take is tried again this much later.
+constexpr uint32_t kSaveRetryMs      = 5000;
 /// A playing track's read-ahead (ClipReader::setAhead()): four chunks of the
 /// card at a time, in whole sectors.
 constexpr uint32_t kAheadBytes       = 16384;
@@ -131,6 +133,9 @@ inline long readSome(int fd, void* dst, size_t n) { return fs().read(fd, dst, n)
 inline bool seek(int fd, uint32_t at) { return fs().seek(fd, at); }
 inline void close(int fd) { fs().close(fd); }
 inline bool exists(const std::string& p) { return fs().exists(p.c_str()); }
+/// There is no @p p. Not !exists(): a stat the card or the memory failed says
+/// nothing about the file, and a name taken for free is a file written over.
+inline bool missing(const std::string& p) { return fs().stat(p.c_str(), nullptr) == FsStat::Missing; }
 /// @p p is a file, not a folder, and holds @p atLeast bytes.
 inline bool isFile(const std::string& p, uint64_t atLeast = 0)
 {
@@ -153,10 +158,10 @@ inline bool fileInfo(const std::string& p, uint64_t& bytes, int64_t& modified)
 }
 inline bool rename(const std::string& from, const std::string& to) { return fs().rename(from.c_str(), to.c_str()); }
 inline bool makeDir(const std::string& p) { return fs().makeDir(p.c_str()); }
-/// @p each(name, isDir) for every entry of @p dir.
-template <typename F> void listDir(const std::string& dir, F each)
+/// @p each(name, isDir) for every entry of @p dir; false when it cannot be opened.
+template <typename F> bool listDir(const std::string& dir, F each)
 {
-    fs().forEach(dir, [&](const char* name, bool isDir) { each(std::string(name), isDir); });
+    return fs().forEach(dir, [&](const char* name, bool isDir) { each(std::string(name), isDir); });
 }
 /// @p dir and everything in it, @p yield() after each entry.
 template <typename Y> bool removeTree(const std::string& dir, Y yield)
@@ -801,7 +806,7 @@ private:
     void doListProjects();
     void doListClips();
     void doListElements();
-    void doListUses();
+    std::string doListUses();
     /// @p remember: @p name is the project to open at the next boot (an
     /// element is not).
     SongOpState doOpen(const std::string& name, bool remember = true);
@@ -969,7 +974,7 @@ private:
     SongOpState doExport();
     SongOpState doExportWav();
     SongOpState doImport();
-    void doSave();
+    bool doSave();
     /// The sequencer's scenes, as SeqFreezeKey.hpp asks for them.
     SceneLookup scenes() const;
     /// song_end_bars(), seq_freeze_range() and seq_freeze_key() over the sequencer's scenes.
@@ -1094,6 +1099,7 @@ private:
     bool        openRemember_ = true;             // under songMutex_, with openName_
     std::atomic<bool> openReq_{false}, saveReq_{false}, playReq_{false};
     std::atomic<int64_t> saveAtUs_{0};            // a committed song is saved from then on
+    bool saveFailed_ = false;                     // worker: the last save did not reach the card
     std::atomic<SongOpState> openState_{SongOpState::Idle};
     std::atomic<uint32_t> playFrom_{0};
     std::atomic<SyncTake> playTake_{SyncTake::None};

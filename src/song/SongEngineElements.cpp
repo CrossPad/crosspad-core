@@ -7,6 +7,8 @@
 
 #include "SongEngineImpl.hpp"
 
+#include "../util/JsonFile.hpp"
+
 #include "crosspad/sequencer/SequenceStore.hpp"
 
 #include "crosspad/song/ElementHash.hpp"
@@ -91,8 +93,7 @@ bool SongEngine::Impl::snapshotUnchanged(const std::string& dir) {
     ElementHashReader rd = cardHashReader();
     /* A file absent on both sides is the same; one that cannot be read whole is not. */
     const auto same = [&](const std::string& kept, const std::string& live) {
-        const bool k = fsx::exists(kept), l = fsx::exists(live);
-        if (!k || !l) return !k && !l;
+        if (fsx::missing(kept) || fsx::missing(live)) return fsx::missing(kept) && fsx::missing(live);
         std::string a, b;
         return rd.read(kept, a) && rd.read(live, b) && a == b;
     };
@@ -103,19 +104,23 @@ bool SongEngine::Impl::snapshotUnchanged(const std::string& dir) {
 /// Worker: who plays each element -- every project's song.json and every
 /// element's, one yield after each. What is open is counted as it is in memory:
 /// its last edits may not be on the card yet.
-void SongEngine::Impl::doListUses() {
+///
+/// "" when all of them were read; else what was not, whose elements are not known.
+std::string SongEngine::Impl::doListUses() {
     std::map<std::string, std::vector<ElementUse>> out;
+    std::string unread;
     if (p.storageReady()) {
         const std::string root = p.songsRoot();
         const std::string library = root + "/" + AudioSong::elementsDir();
         std::vector<std::string> projects, elements;
-        fsx::listDir(root, [&](const std::string& name, bool isDir) {
+        const bool listed = fsx::listDir(root, [&](const std::string& name, bool isDir) {
             if (isDir && name[0] != '.' && valid_name(name)) projects.push_back(name);
         });
-        fsx::listDir(library, [&](const std::string& name, bool isDir) {
+        const bool libraryListed = fsx::listDir(library, [&](const std::string& name, bool isDir) {
             if (isDir && is_element_ref(std::string(AudioSong::elementsDir()) + "/" + name))
                 elements.push_back(std::string(AudioSong::elementsDir()) + "/" + name);
         });
+        if (!listed || (!libraryListed && !fsx::missing(library))) unread = "The card";
         std::sort(projects.begin(), projects.end());
         std::sort(elements.begin(), elements.end());
         AudioSong open;
@@ -131,7 +136,10 @@ void SongEngine::Impl::doListUses() {
             AudioSong s;
             const AudioSong* src = &s;
             if (haveOpen && open.name == user) src = &open;
-            else if (s.load(root + "/" + user) == SongLoad::Unreadable) return;
+            else if (s.load(root + "/" + user) == SongLoad::Unreadable) {
+                if (unread.empty()) unread = user;
+                return;
+            }
             std::set<std::string> seen;
             for (const SongTrack& tr : src->tracks) {
                 for (const SongClip& c : tr.clips) {
@@ -146,6 +154,7 @@ void SongEngine::Impl::doListUses() {
     }
     std::lock_guard<std::mutex> l(listMutex_);
     uses_ = std::move(out);
+    return unread;
 }
 
 bool SongEngine::Impl::requestUses() {
@@ -193,10 +202,11 @@ ElementHashReader SongEngine::Impl::cardHashReader() {
         if (fd < 0) return false;
         char buf[kHashReadChunk];
         bytes.clear();
-        for (long n; (n = fsx::readSome(fd, buf, sizeof buf)) > 0 && bytes.size() <= kMaxHashedFileBytes;)
+        long n;
+        while ((n = fsx::readSome(fd, buf, sizeof buf)) > 0 && bytes.size() <= kMaxHashedFileBytes)
             bytes.append(buf, (size_t)n);
         fsx::close(fd);
-        return bytes.size() <= kMaxHashedFileBytes;
+        return n >= 0 && bytes.size() <= kMaxHashedFileBytes;
     };
     rd.list = [](const std::string& dir, const std::function<void(const std::string&)>& each) {
         fsx::listDir(dir, [&](const std::string& name, bool isDir) { if (!isDir) each(dir + "/" + name); });
@@ -636,11 +646,17 @@ SongOpState SongEngine::Impl::doSnapshot() {
     const std::string song = dir + "/" + AudioSong::fileName(), scenes = dir + "/" + kScenesFile;
     const std::string songKept = dir + "/" + kSongSnapshot, scenesKept = dir + "/" + kScenesSnapshot;
     const auto yield = [this] { p.yieldIo(); };
-    if (!fsx::exists(songKept) && fsx::exists(song)) {
+    /* A snapshot already there is the one to keep, and one made without the
+     * element's scenes would take them off the card when it is put back: both
+     * are asked for by whether they are missing, not whether they answer. */
+    const FsStat keptAlready = fsx::fs().stat(songKept.c_str(), nullptr);
+    if (keptAlready == FsStat::Failed) return SongOpState::Failed;
+    if (keptAlready == FsStat::Missing && fsx::exists(song)) {
+        const bool noScenes = fsx::missing(scenes);
         /* Scenes left by a power cut between the two copies are not this element's. */
-        if (!fsx::exists(scenes) && fsx::exists(scenesKept) && !fsx::fs().remove(scenesKept.c_str()))
+        if (noScenes && fsx::exists(scenesKept) && !fsx::fs().remove(scenesKept.c_str()))
             return SongOpState::Failed;
-        if ((fsx::exists(scenes) && !song_copy_file(scenes, scenesKept, yield)) || !song_copy_file(song, songKept, yield)) {
+        if ((!noScenes && !song_copy_file(scenes, scenesKept, yield)) || !song_copy_file(song, songKept, yield)) {
             fsx::fs().remove(scenesKept.c_str());
             fsx::fs().remove(songKept.c_str());
             return SongOpState::Failed;
@@ -699,28 +715,17 @@ bool SongEngine::Impl::restoreSnapshot(const std::string& dir) {
     const std::string songKept = dir + "/" + kSongSnapshot, scenesKept = dir + "/" + kScenesSnapshot;
     if (!fsx::exists(songKept)) return false;
     const auto yield = [this] { p.yieldIo(); };
-    const bool hadScenes = fsx::exists(scenesKept);
+    const bool hadScenes = !fsx::missing(scenesKept);
     const std::string songNext = song + kRestoredSuffix, scenesNext = scenes + kRestoredSuffix;
     if ((hadScenes && !song_copy_file(scenesKept, scenesNext, yield)) || !song_copy_file(songKept, songNext, yield)) {
         fsx::fs().remove(scenesNext.c_str());
         fsx::fs().remove(songNext.c_str());
         return false;
     }
-    const auto replace = [](const std::string& next, const std::string& file) {
-        const std::string bak = file + ".bak";
-        fsx::fs().remove(bak.c_str());
-        const bool hadOld = fsx::exists(file) && fsx::rename(file, bak);
-        if (!fsx::rename(next, file)) {
-            if (hadOld) fsx::rename(bak, file);
-            return false;
-        }
-        fsx::fs().remove(bak.c_str());
-        return true;
-    };
-    if (hadScenes && !replace(scenesNext, scenes)) return false;
+    if (hadScenes && !swapInWritten(scenesNext, scenes)) return false;
     /* The element had no scenes of its own when it was kept: one made since goes. */
     if (!hadScenes && fsx::exists(scenes) && !fsx::fs().remove(scenes.c_str())) return false;
-    if (!replace(songNext, song)) return false;
+    if (!swapInWritten(songNext, song)) return false;
     return dropSnapshotFiles(dir);
 }
 
@@ -927,7 +932,7 @@ SongOpState SongEngine::Impl::doDeleteElement() {
     /* The scan and the removal read the whole library: not under a song that streams. */
     if (play_.load() != Play::Idle) return fail({"The song is playing: stop it first."});
     const uint32_t asked = usesAsked_.load();
-    doListUses();
+    const std::string unread = doListUses();
     usesAnswered_.store(asked);
     listGen_.fetch_add(1);
     const std::vector<ElementUse> users = usesOf(ref);
@@ -945,6 +950,8 @@ SongOpState SongEngine::Impl::doDeleteElement() {
         }
         return fail(why);
     }
+    /* A song that cannot be read now may well play it when it can. */
+    if (!unread.empty()) return fail({unread + " cannot be read: it may use this element."});
     const std::string dir = std::string(p.songsRoot()) + "/" + ref;
     if (fsx::exists(dir) && !fsx::removeTree(dir, [this] { p.yieldIo(); }))
         return fail({"The card would not let go of the element."});

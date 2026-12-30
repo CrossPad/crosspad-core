@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <catch2/catch_test_macros.hpp>
 
+#include "failing_card.hpp"
 #include "fake_file_system.hpp"
 
 #include "crosspad/audio/WavWriter.hpp"
@@ -41,6 +42,8 @@ struct FakePlatform final : ISampleToolsPlatform {
     std::condition_variable cv;
     bool woken = false;
     std::atomic<bool> storage{true};
+    /// The worker does not come round while this is on: a card that stalls.
+    std::atomic<bool> stall{false};
     /// Ring segments are lent while this is on (and asked for).
     std::atomic<bool> lend{false};
     std::atomic<int> lentOut{0}, freed{0};
@@ -61,6 +64,8 @@ struct FakePlatform final : ISampleToolsPlatform {
         if (ms == UINT32_MAX) cv.wait(l, [&] { return woken; });
         else cv.wait_for(l, std::chrono::milliseconds(ms), [&] { return woken; });
         woken = false;
+        l.unlock();
+        while (stall.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     void sleepMs(uint32_t ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms ? ms : 1)); }
     int64_t nowUs() override {
@@ -782,4 +787,72 @@ TEST_CASE("SampleToolsEngine takes into a song already playing from its next bar
     CHECK(pcm[pcm.size() - 1] == (int16_t)(kBlocks * kBlock - 1));
 
     getPlatformServices().songEngine = before;
+}
+
+TEST_CASE("SampleToolsEngine never records over a take the card would not answer for", "[sampletools][save]") {
+    Rig r;
+    fs::create_directories(r.recDir());
+    const std::string mine = (r.recDir() / "rec_001.wav").string();
+    writeFlat(mine, 1000, 77);
+    test::FailingCard card;
+    test::UseFileSystem use(card);
+    card.failStat(mine);
+    REQUIRE(r.tools->selectInput(RecInput::Line));
+    REQUIRE(r.tools->startRecording());
+    REQUIRE(waitFor([&] { return !r.tools->recStatus().file.empty(); }));
+    CHECK(r.tools->recStatus().file == (r.recDir() / "rec_002.wav").string());
+    r.tools->stopRecording();
+    REQUIRE(waitFor([&] { return !r.tools->recStatus().recording; }));
+    CHECK(readWavData(mine) == std::vector<int16_t>(2000, 77));
+    r.tools.reset();
+}
+
+TEST_CASE("SampleToolsEngine never writes slices into a kit the card would not answer for", "[sampletools][slice][save]") {
+    Rig r;
+    const fs::path kitDir = r.dir / "crosspad" / "slicer" / "Chops";
+    fs::create_directories(kitDir / "SAMPLES");
+    const std::string mine = (kitDir / "SAMPLES" / "loop.wav").string();
+    writeFlat(mine, 1000, 77);
+    const std::string src = (r.dir / "loop.wav").string();
+    writeFlat(src, 4000, 20000);
+    test::FailingCard card;
+    test::UseFileSystem use(card);
+    card.failStat(kitDir.string());
+    SliceKit kit;
+    kit.source = src;
+    kit.name = "Chops";
+    kit.starts = {0, 1000};
+    REQUIRE(r.tools->requestExportKit(kit));
+    CHECK(r.finished() == ToolJob::Failed);
+    CHECK(readWavData(mine) == std::vector<int16_t>(2000, 77));
+    CHECK_FALSE(fs::exists(kitDir / "kit.json"));
+    r.tools.reset();
+}
+
+TEST_CASE("SampleToolsEngine keeps a take up to where the card fell behind", "[sampletools][save]") {
+    Rig r;
+    REQUIRE(r.tools->selectInput(RecInput::Line));
+    REQUIRE(r.tools->startRecording());
+    REQUIRE(waitFor([&] { return !r.tools->recStatus().file.empty(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // armed just after the file is named
+    r.platform.stall = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));  // the worker is in its wait by now
+    /* 100 blocks more than the ring's 65536 frames: each block its own number. */
+    std::vector<int16_t> line(kBlock * 2);
+    for (int b = 0; b < 356; ++b) {
+        std::fill(line.begin(), line.end(), int16_t(b + 1));
+        r.tools->rtBlockBegin();
+        r.tools->rtInput(1, line.data(), kBlock);
+    }
+    r.platform.stall = false;
+    REQUIRE(waitFor([&] { return !r.tools->recStatus().recording; }));
+    const RecStatus st = r.tools->recStatus();
+    CHECK(st.error.rfind("card too slow, kept 0:01", 0) == 0);
+    const std::string file = (r.recDir() / "rec_001.wav").string();
+    REQUIRE(fs::exists(file));
+    const std::vector<int16_t> pcm = readWavData(file);
+    CHECK(pcm.size() / 2 >= 65536 - kBlock);
+    bool inOrder = !pcm.empty();
+    for (size_t i = 0; i < pcm.size() && inOrder; ++i) inOrder = pcm[i] == int16_t(i / 2 / kBlock + 1);
+    CHECK(inOrder);
 }

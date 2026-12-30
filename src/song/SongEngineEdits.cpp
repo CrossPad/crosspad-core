@@ -175,7 +175,7 @@ SongOpState SongEngine::Impl::doMerge(uint32_t mask, uint32_t fromBar, uint32_t 
     for (int n = 1; n < 1000 && file.empty(); ++n) {
         char buf[24];
         std::snprintf(buf, sizeof(buf), "merge_%02d.wav", n);
-        if (!fsx::exists(copy.clipPath(buf))) file = buf;
+        if (fsx::missing(copy.clipPath(buf))) file = buf;
     }
     if (file.empty()) return SongOpState::Failed;
     const std::string path = copy.clipPath(file);
@@ -456,7 +456,7 @@ SongOpState SongEngine::Impl::doExport() {
         const std::string backup = copy.dir + "/Backup";
         for (int n = 1; n < 1000 && kept.empty(); ++n) {
             const std::string name = copy.name + " [" + std::to_string(n) + "].als";
-            if (!fsx::exists(backup + "/" + name)) kept = name;
+            if (fsx::missing(backup + "/" + name)) kept = name;
         }
         if (kept.empty() || !fsx::makeDir(backup) || !fsx::rename(als, backup + "/" + kept)) {
             std::remove(tmp.c_str());
@@ -499,7 +499,7 @@ SongOpState SongEngine::Impl::doImport() {
     for (int n = 1; n < 100 && file.empty(); ++n) {
         const std::string cand = n == 1 ? stem + ".wav" : stem + "_" + std::to_string(n) + ".wav";
         std::lock_guard<std::recursive_mutex> l(songMutex_);
-        if (!fsx::exists(song_.clipPath(cand))) { file = cand; path = song_.clipPath(cand); }
+        if (fsx::missing(song_.clipPath(cand))) { file = cand; path = song_.clipPath(cand); }
     }
     if (file.empty()) { r.close(); return SongOpState::Failed; }
 

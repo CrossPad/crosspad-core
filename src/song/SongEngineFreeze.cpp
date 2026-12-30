@@ -656,10 +656,14 @@ void SongEngine::Impl::sweepFreezeFiles(const std::vector<std::string>& old) {
                 if (c.file == f) return true;
         }
         for (const auto* stack : {&undo_, &redo_})
-            for (const Snapshot& st : *stack)
+            for (const Snapshot& st : *stack) {
                 for (const TrackSide& sd : st.side)
                     for (const auto& c : sd.freeze)
                         if (c.file == f) return true;
+                /* A block's file is in the packed arrangement: a bounced
+                 * track's audio, whose block was deleted since. */
+                if (std::search(st.bytes.begin(), st.bytes.end(), f.begin(), f.end()) != st.bytes.end()) return true;
+            }
         return false;
     };
     for (const auto& f : old)
@@ -745,10 +749,12 @@ void SongEngine::Impl::runBounce() {
             std::lock_guard<std::recursive_mutex> l(songMutex_);
             path = song_.clipPath(file);
         }
-        if (!fsx::exists(path)) break;
+        if (fsx::missing(path)) break;
+        file.clear();
     }
 
     WavWriter w;
+    if (!bFreeze_ && file.empty()) { fail("no free name"); return; }
     if (!io_) { fail("not enough memory"); return; }
     if (!w.open(path.c_str(), sampleRate_, 2)) { fail("card write failed"); return; }
     /* A sixth of a second of card stall is the least worth recording

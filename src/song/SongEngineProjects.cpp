@@ -237,7 +237,10 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
      * replaced below -- a kit picked a moment before another song was
      * opened was lost, and so was any edit inside that window. Before
      * the read, too: reopening the same song reads what this writes. */
-    if (saveReq_.exchange(false)) doSave();
+    if (saveReq_.exchange(false) && !doSave()) {
+        logf(true, "%s not opened: the open song's last edits are not on the card", name.c_str());
+        return SongOpState::Failed;
+    }
     const std::string root = p.songsRoot();
     const std::string dir = root + "/" + name;
     /* An element's folder is two down: the library's, then its own. */
@@ -383,17 +386,26 @@ SongOpState SongEngine::Impl::doDelete() {
 
 /// Worker: write the song. A copy is taken under the lock so the card
 /// write does not hold the UI out.
-void SongEngine::Impl::doSave() {
+/// False when the card did not take it: it is tried again until it does, so a
+/// card out for a moment, or no memory just then, does not cost the last edits.
+bool SongEngine::Impl::doSave() {
     AudioSong copy;
     {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
-        if (!opened_) return;
+        if (!opened_) return true;
         copy = song_;
     }
-    if (live::cardReadOnly()) return;   // the CrossPad shown here saves its own
+    if (live::cardReadOnly()) return true;   // the CrossPad shown here saves its own
     const int64_t t0 = p.nowUs();
-    if (p.storageReady() && !copy.save()) logf(true, "song.json not written");
+    const bool ok = p.storageReady() && copy.save();
     dbgMax(dbgSaveMaxUs_, p.nowUs() - t0);
+    if (!ok) {
+        if (!saveFailed_) logf(true, "song.json not written; trying again");
+        saveAtUs_.store(p.nowUs() + (int64_t)kSaveRetryMs * 1000);
+        saveReq_.store(true);
+    }
+    saveFailed_ = !ok;
+    return ok;
 }
 
 bool SongEngine::Impl::peaksPending() {

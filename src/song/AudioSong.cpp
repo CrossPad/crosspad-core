@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/song/AudioSong.hpp"
-#include "../util/JsonStdio.hpp"
+#include "../util/JsonFile.hpp"
 
 #include <ArduinoJson.h>
 
@@ -17,15 +17,19 @@ namespace {
 /// Where SongEngine renders a seq track's freeze, inside clips/.
 constexpr const char* kFreezeSubdir = ".freeze";
 
-enum class Parse : uint8_t { Missing, Bad, Newer, Ok };
+enum class Parse : uint8_t { Missing, Failed, Bad, Newer, Ok };
 
 Parse parseFile(const std::string& path, JsonDocument& doc)
 {
     FILE* f = std::fopen(path.c_str(), "r");
-    if (!f) return Parse::Missing;
+    /* Only "no such file" is missing. One that will not open -- no FAT handle or
+     * no memory just then, a card error -- is a song all the same, and taken for
+     * a new one it would be saved over by an empty one. */
+    if (!f) return getFileSystem().stat(path.c_str(), nullptr) == FsStat::Missing ? Parse::Missing : Parse::Failed;
     JsonFileReader in(f);
     const DeserializationError err = deserializeJson(doc, in);
     std::fclose(f);
+    if (err == DeserializationError::NoMemory) return Parse::Failed;
     if (err) return Parse::Bad;
     if ((doc["version"] | 0) > AudioSong::kVersion) return Parse::Newer;
     return Parse::Ok;
@@ -224,7 +228,9 @@ SongLoad AudioSong::load(const std::string& projectDir, const char* file)
     for (const char* suffix : {"", ".tmp", ".bak"}) {
         doc.clear();
         const Parse p = parseFile(path + suffix, doc);
-        if (p == Parse::Newer) return SongLoad::Unreadable;
+        /* Failed says nothing against the file: what a cut save left beside it
+         * is not shown for it, to be saved over it. */
+        if (p == Parse::Newer || p == Parse::Failed) return SongLoad::Unreadable;
         any = any || p != Parse::Missing;
         if (p == Parse::Ok) { found = true; break; }
     }
@@ -633,27 +639,7 @@ bool AudioSong::save() const
         doc["seq_bars"] = seqLastBars;
     }
 
-    const std::string path = dir + "/" + fileName();
-    const std::string tmp = path + ".tmp";
-    const std::string bak = path + ".bak";
-    {
-        FILE* f = std::fopen(tmp.c_str(), "w");
-        if (!f) return false;
-        JsonFileWriter out{f};
-        serializeJson(doc, out);
-        if (!closeWritten(f)) { std::remove(tmp.c_str()); return false; }
-    }
-    /* rename() will not replace a file on FatFs, so the old one steps aside
-     * first -- as .bak, not removed, so there is never a moment with neither. */
-    std::remove(bak.c_str());
-    const bool hadOld = std::rename(path.c_str(), bak.c_str()) == 0;
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        if (hadOld) std::rename(bak.c_str(), path.c_str());
-        std::remove(tmp.c_str());
-        return false;
-    }
-    std::remove(bak.c_str());
-    return true;
+    return writeJsonFile(doc, dir + "/" + fileName());
 }
 
 uint32_t AudioSong::trackEnd(int track) const

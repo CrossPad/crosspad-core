@@ -199,7 +199,6 @@ void SongEngine::Impl::worker() {
             /* A project asked for by name is the one open: opening the
              * last one afterwards would read it back over unsaved edits. */
             lastTried_ = true;
-            if (saveReq_.exchange(false)) doSave();   // the edits waiting go to the song they were made in
             openState_.store(doOpen(name, remember));
             continue;
         }

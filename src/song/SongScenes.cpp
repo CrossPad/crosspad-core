@@ -124,7 +124,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
 /// and this one's scenes come in.
 void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, bool hasSeqTrack)
 {
-    if (!current_.empty() && seq_.dirty() && getFileSystem().exists(folderOf(current_).c_str())) {
+    if (!current_.empty() && seq_.dirty() && getFileSystem().stat(folderOf(current_).c_str(), nullptr) != FsStat::Missing) {
         save("song change");
     }
     switch (SequenceStore::open(seq_, path)) {
@@ -161,9 +161,14 @@ void SongScenes::sweep(const std::string& cardRoot)
         return;
     }
     if (current_.empty()) return;
-    if (reread_.exchange(false, std::memory_order_acquire) && SequenceStore::load(seq_, current_)) {
-        seq_.clearDirty();
-        return;
+    if (reread_.exchange(false, std::memory_order_acquire)) {
+        switch (SequenceStore::open(seq_, current_)) {
+        case SequenceLoad::Loaded: seq_.clearDirty(); return;
+        /* The file is somebody else's newer one: what is up here is not saved
+         * over it. Read as another song's is, until it reads. */
+        case SequenceLoad::Unreadable: setCurrent(""); return;
+        case SequenceLoad::Absent: break;
+        }
     }
 
     const bool forced = saveNow_.exchange(false, std::memory_order_acquire);
