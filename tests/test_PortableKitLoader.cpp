@@ -198,6 +198,22 @@ TEST_CASE("a kit.json with more text than there is memory is left out, the other
     CHECK(loader.getKitCount() == 3);
 }
 
+TEST_CASE("a kit scan asks for memory before every folder name it keeps", "[kit]")
+{
+    Card card("kitroom_folder_names");
+    constexpr int kFolders = 40;   // without a kit: names are all there is to keep
+    for (int i = 0; i < kFolders; ++i)
+        std::filesystem::create_directories(card.root + kKits + "/" + std::string(100, 'n') + std::to_string(i));
+    static int asked;
+    asked = 0;
+    crosspad::heapRoomForTest() = [](std::size_t) { ++asked; return true; };
+    PortableKitLoader loader(card.root);
+    loader.scanKits(kKits);
+    crosspad::heapRoomForTest() = nullptr;
+    // Once for the name (a long one is a block of its own), once on the way into the folder.
+    CHECK(asked >= 2 * kFolders);
+}
+
 TEST_CASE("heapHasRoom asks the heap", "[heap]")
 {
     CHECK(crosspad::heapHasRoom(0));

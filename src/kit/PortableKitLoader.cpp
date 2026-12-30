@@ -38,11 +38,14 @@ static bool scanRoom(size_t bytes) {
 /// The folders in a directory, hidden ones ('.') left out. Read whole before
 /// the caller recurses, so a deep tree holds one directory open.
 static bool listSubdirs(const std::string& path, std::vector<std::string>& out) {
+    bool room = true;
     return getFileSystem().forEach(path, [&](const char* name, bool dir) {
-        if (!dir || name[0] == '.') return;
-        // The names move into a block twice the size when theirs is full.
-        if (out.size() == out.capacity() && !scanRoom(2 * (out.size() + 1) * sizeof(std::string))) return;
-        out.emplace_back(name);
+        if (!room || !dir || name[0] == '.') return;
+        // Asked for every name: a long one is a block of its own. They all move
+        // into a list twice the size when theirs is full.
+        const bool grows = out.size() == out.capacity();
+        room = scanRoom(grows ? 2 * (out.size() + 1) * sizeof(std::string) : 0);
+        if (room) out.emplace_back(name);
     });
 }
 
