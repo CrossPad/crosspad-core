@@ -238,8 +238,18 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
      * opened was lost, and so was any edit inside that window. Before
      * the read, too: reopening the same song reads what this writes. */
     if (saveReq_.exchange(false) && !doSave()) {
-        logf(true, "%s not opened: the open song's last edits are not on the card", name.c_str());
-        return SongOpState::Failed;
+        std::string open;
+        {
+            std::lock_guard<std::recursive_mutex> l(songMutex_);
+            open = song_.dir;
+        }
+        /* With its folder gone -- another card in the slot -- there is nowhere
+         * to write it, and it must not keep every other song shut. */
+        if (!fsx::missing(open)) {
+            logf(true, "%s not opened: the open song's last edits are not on the card", name.c_str());
+            return SongOpState::Failed;
+        }
+        saveReq_.store(false);
     }
     const std::string root = p.songsRoot();
     const std::string dir = root + "/" + name;

@@ -148,6 +148,16 @@ TEST_CASE("a song that could not be saved stays open, and is saved when the card
     }
 }
 
+TEST_CASE("a song whose folder is not on the card keeps no other song shut", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    fs::remove_all(r.platform.root);                      // another card in the slot
+    setBpm(r, 133.0f);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);
+    CHECK(openName(r) == "Other");
+    CHECK_FALSE(fs::exists(fs::path(r.platform.root) / "Demo"));
+}
+
 TEST_CASE("a new clip never takes the name of one the card would not answer for", "[song][save]") {
     Rig r;
     REQUIRE(r.open("Demo"));
