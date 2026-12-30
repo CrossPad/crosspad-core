@@ -359,6 +359,20 @@ TEST_CASE("a kit saved with no memory left keeps its kit.json", "[kit][save]") {
     CHECK(refused > 0);
 }
 
+TEST_CASE("an instrument's unsaved edits stay when another kit is loaded", "[kit][save]") {
+    Rig r;
+    for (const char* name : {"A", "B"})
+        spit(r.dir / "crosspad" / "kits" / name / "kit.json", std::string("{\"name\":\"") + name + "\",\"pads\":[]}");
+    PortableKitLoader loader(r.dir.string());
+    loader.scanKits("/crosspad/kits");
+    REQUIRE(loader.getKitCount() == 2);
+    REQUIRE(loader.loadKit(*loader.getKit(0)).success);
+    loader.getKit(0)->instrument.dirty = true;            // its zones, edited: read again, they are the card's
+    REQUIRE(loader.loadKit(*loader.getKit(1)).success);
+    loader.releaseRetiredKit();
+    CHECK(loader.getKit(0)->parsed);
+}
+
 TEST_CASE("a settings export that fails keeps the one before", "[settings][io][save]") {
     Rig r;
     const std::string path = (r.dir / "settings.json").string();

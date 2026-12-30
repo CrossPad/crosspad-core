@@ -260,6 +260,7 @@ void PortableKitLoader::releaseParsedPads(KitInfo& kit) {
     if (!kit.parsed) return;
 
     // Unsaved edits live only here; a kit that was merely played does not.
+    if (kit.instrument.dirty) return;
     for (const auto& pad : kit.pads) {
         if (pad.dirty || pad.dirtyModified) return;
     }
