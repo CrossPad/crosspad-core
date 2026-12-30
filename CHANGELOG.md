@@ -6,6 +6,41 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.68.0 — 2026-12-30
+
+### Fixed
+
+- A press without pressure lights its pad by its velocity. It took the last
+  press's pressure, so a hard hit after a soft one came up dark.
+- `PadManager::pressSource()` and `pressPerformance()` answer, inside a pad
+  callback, for that callback's own press or release. A finger and a take on
+  the same pad overwrote each other's.
+- A channel message is not sent back to the port it came from, over USB, BLE
+  or the STM32. A platform says which port's message a thread is handling with
+  `MidiPortScope`; `MidiInputHandler` leaves that port out.
+- Pressure goes to BLE on the note and channel its hit went out with:
+  `MidiInputHandler::beginPadPress()` before the press, `handlePadPressure()`
+  after it.
+
+### Added
+
+- `Stm32PadInput`: whose a note on the STM32's link is, a finger's on the pads
+  or an instrument's on MIDI IN, on all 16 channels; and which pads to let go
+  after the link lost bytes.
+- `WholeMessageMidiOutput`: an `IMidiOutput` that hands each message over in
+  one write, for a wire several threads send on.
+
+### Deprecated
+
+- `IEventBus::sendNoteOn()` / `sendNoteOff()`: the board's bus queued them all
+  along, and dropped them when full. Use `postNoteOn()` / `postNoteOff()`.
+- Without a caller in any CrossPad repository: `PadManager` `notifySamplePlay`,
+  `togglePadPlay`, `getPadPan`, `getRGBCallbackManager`, `setChordNote`,
+  `getChordNote`, `setPadChannel`, `setPadNote`, `setInputSuppressed`,
+  `allNotesOff`; `PadLedController` `setAnimationMode`, `setNoteOnCallback`,
+  `setAftertouchCallback`, `setAnimationCompleteCallback`; `MidiInputHandler`
+  `handleSampleNoteOn`, `handleSampleNoteOff`.
+
 ## 2.67.0 — 2026-12-30
 
 ### Added

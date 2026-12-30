@@ -54,6 +54,10 @@ target_link_libraries(crosspad_core_tests PRIVATE
     Catch2::Catch2
     ZLIB::ZLIB
 )
+if(NOT MSVC)
+    # What core no longer wants called is still tested while it is there.
+    target_compile_options(crosspad_core_tests PRIVATE -Wno-deprecated-declarations)
+endif()
 
 include(CTest)
 include(Catch)

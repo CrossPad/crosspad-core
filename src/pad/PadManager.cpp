@@ -8,7 +8,54 @@ namespace {
 // Pad-logic callbacks the calling thread is inside: a pad logic change made
 // from inside one must not wait for itself.
 thread_local int t_dispatchDepth = 0;
+
+// The press or release the calling thread is handling. The state kept per pad
+// is whoever came last: a finger and a take on one pad overwrite each other's.
+struct InHand {
+    InHand(const PadManager* pm, uint8_t pad, EventSource source, PadPerformance performance);
+    ~InHand();
+    InHand(const InHand&) = delete;
+    InHand& operator=(const InHand&) = delete;
+    static const InHand* of(const PadManager* pm, uint8_t pad);
+
+    const PadManager* pm;
+    uint8_t pad;
+    EventSource source;
+    PadPerformance performance;
+    const InHand* outer;
+};
+thread_local const InHand* t_inHand = nullptr;
+
+InHand::InHand(const PadManager* pm, uint8_t pad, EventSource source, PadPerformance performance)
+    : pm(pm), pad(pad), source(source), performance(performance), outer(t_inHand) {
+    t_inHand = this;
+}
+
+InHand::~InHand() { t_inHand = outer; }
+
+const InHand* InHand::of(const PadManager* pm, uint8_t pad) {
+    const InHand* e = t_inHand;
+    while (e && (e->pm != pm || e->pad != pad)) e = e->outer;
+    return e;
+}
 } // namespace
+
+EventSource PadManager::pressSource(uint8_t padIdx) const {
+    if (padIdx >= 16) return EventSource::PadManager;
+    if (const InHand* e = InHand::of(this, padIdx)) return e->source;
+    return pressSource_[padIdx].load(std::memory_order_acquire);
+}
+
+PadPerformance PadManager::pressPerformance(uint8_t padIdx) const {
+    if (padIdx >= 16) return {};
+    if (const InHand* e = InHand::of(this, padIdx)) return e->performance;
+    return PadPerformance::unpack(pressPerformance_[padIdx].load(std::memory_order_acquire));
+}
+
+uint8_t PadManager::fingerPadInHand() const {
+    const InHand* e = t_inHand;
+    return e && e->pm == this && e->source == EventSource::PadManager ? e->pad : 0xFF;
+}
 
 PadManager::DispatchScope::DispatchScope(const PadManager& pm, EventSource source) : pm_(pm) {
     std::lock_guard<std::mutex> lock(pm_.logicMutex_);
@@ -137,7 +184,10 @@ void PadManager::handlePadPress(uint8_t padIdx, uint8_t velocity, EventSource so
         padVelocity_[padIdx] = velocity;
     }
     pressPerformance_[padIdx].store(performance.pack(), std::memory_order_release);
+    if (source == EventSource::SequencerCallback)
+        takePerformance_[padIdx].store(performance.pack(), std::memory_order_release);
     pressSource_[padIdx].store(source, std::memory_order_release);
+    const InHand inHand(this, padIdx, source, performance);
 
     // Check if there's an active pad logic handler
     if (handler) {
@@ -195,6 +245,9 @@ void PadManager::handlePadRelease(uint8_t padIdx, EventSource source) {
         padStates_[padIdx] = false;
     }
     pressSource_[padIdx].store(source, std::memory_order_release);
+    const auto& performance = source == EventSource::SequencerCallback ? takePerformance_ : pressPerformance_;
+    const InHand inHand(this, padIdx, source,
+                        PadPerformance::unpack(performance[padIdx].load(std::memory_order_acquire)));
 
     if (handler) {
         handler->onPadRelease(*this, padIdx);
