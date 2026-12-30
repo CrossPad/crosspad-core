@@ -8,6 +8,7 @@
  */
 
 #include <cstddef>
+#include <cstdlib>
 #include <new>
 #include <vector>
 #if defined(ESP_PLATFORM)
@@ -35,7 +36,7 @@ struct AlignedAllocator {
     {
         void* p = heap_caps_aligned_alloc(kSimdAlign, n * sizeof(T), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (!p) p = heap_caps_aligned_alloc(kSimdAlign, n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!p) throw std::bad_alloc();
+        if (!p) std::abort();   // no exceptions on the board (util/HeapRoom.hpp)
         return static_cast<T*>(p);
     }
     void deallocate(T* p, std::size_t) noexcept { heap_caps_free(p); }

@@ -6,6 +6,7 @@
 
 #include "crosspad/kit/IKitManager.hpp"
 #include "crosspad/platform/PlatformServices.hpp"
+#include "../kit/KitSampleRef.hpp"
 
 namespace crosspad::control {
 
@@ -29,12 +30,13 @@ void readWaveCoverage(WaveStatus& out, bool (*isCached)(const char* path)) {
             if (sample.sample.empty()) { ++layer; continue; }
             ++out.total;
             bool hit;
-            if (sample.sample[0] == '/') {
-                hit = isCached(sample.sample.c_str());
+            const std::string ref = sampleRefInKit(sample.sample);
+            if (ref[0] == '/') {
+                hit = isCached(ref.c_str());
             } else {
                 const std::string dir = kit->path.substr(0, kit->path.rfind('/'));
-                hit = isCached((dir + "/" + sample.sample).c_str())
-                   || isCached((dir + "/SAMPLES/" + sample.sample).c_str());
+                hit = isCached((dir + "/" + ref).c_str())
+                   || isCached((dir + "/SAMPLES/" + ref).c_str());
             }
             if (hit) {
                 ++out.cached;
