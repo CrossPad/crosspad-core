@@ -363,7 +363,8 @@ public:
     /// the blocks it replaces go, and a block reaching into the range from
     /// before it is cut at @p fromBar. Blocks of that track left outside the
     /// range keep its volume and the clip is mixed relative to it; with none
-    /// left the track goes to unity. editState() says when it is done,
+    /// left the track goes to unity. Fails, and changes nothing, when a clip
+    /// in it cannot be read. editState() says when it is done,
     /// editProgress() how far it is.
     virtual bool requestMerge(uint32_t trackMask, uint32_t fromBar, uint32_t toBar)
     {
@@ -413,7 +414,8 @@ public:
     /// fader and pan, from bar one to the song's end -- audio tracks' clips,
     /// elements' bakes and seq tracks' freezes, the armed track's too. Fails,
     /// naming them in editReport(), while a seq track that plays something
-    /// has no current freeze. The song does not change. editState() says
+    /// has no current freeze, or when a clip cannot be read; a <name>.wav
+    /// already there stays then. The song does not change. editState() says
     /// when it is done, editProgress() how far, editReport() what it wrote.
     virtual bool requestExportWav() { return false; }
     /// The last export, one line each: where the Set is and how many clips

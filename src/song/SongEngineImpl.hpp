@@ -269,6 +269,7 @@ struct ClipReader {
     uint32_t    frames = 0;
     uint16_t    channels = 2;
     uint32_t    cursor = UINT32_MAX;   // frame the file position is at
+    bool        readFailed = false;    // since open(): silence the card put in, not the file's end
     /* readVarispeed(): the last two frames of the file it read, by where they
      * are in it. A pass reads its next chunk on from them instead of seeking
      * back for the frame two chunks' interpolations share; a jump or another
@@ -299,6 +300,7 @@ struct ClipReader {
         cursor = UINT32_MAX;
         heldAt = UINT32_MAX;
         aheadLen = 0;
+        readFailed = false;
     }
 
     bool readAll(void* dst, size_t n) { return fsx::readSome(fd, dst, n) == (long)n; }
@@ -365,6 +367,7 @@ struct ClipReader {
                     cursor = frame;
                 }
                 const long r = fsx::readSome(fd, dst, want * fb);
+                readFailed = readFailed || r < 0;
                 got = r > 0 ? (uint32_t)r / fb : 0;
                 cursor = r > 0 && (uint32_t)r == got * fb ? cursor + got : UINT32_MAX;
             }
@@ -420,6 +423,7 @@ private:
                 aheadLen = 0;
                 if (!fsx::seek(fd, from)) break;
                 const long r = fsx::readSome(fd, ahead, aheadCap);
+                readFailed = readFailed || r < 0;
                 if (r <= 0) break;
                 aheadAt = from;
                 aheadLen = (uint32_t)r;
@@ -1063,6 +1067,7 @@ private:
     /// @p step (Segment::step): readWhole() at 0, else varispeed through vsrc_.
     /// Worker only.
     bool readAt(ClipReader& r, uint32_t clipFrame, uint64_t step, int16_t* dst, uint32_t n);
+    bool readForMix(ClipReader& r, const Segment& sg, uint32_t from, uint32_t n);
     bool stretchReady(const std::string& path) const;
     struct StretchJob { std::string src, dst; uint32_t offset = 0, frames = 0, outFrames = 0; bool repitch = false; };
     uint32_t nextStretch(StretchJob* job);

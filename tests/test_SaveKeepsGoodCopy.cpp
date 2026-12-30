@@ -189,6 +189,74 @@ TEST_CASE("a new clip never takes the name of one the card would not answer for"
     r.engine.reset();                                     // its worker asks the card until then
 }
 
+TEST_CASE("a clip that cannot be read is not mixed down as silence", "[song][merge][exportwav][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    placeClip(r, "a.wav", 1000, 1, 0, 1);
+    placeClip(r, "b.wav", 300, 2, 0, 1);
+    r.engine->commit();
+    const fs::path clips = r.clipsDir("Demo"), wav = clips.parent_path() / "Demo.wav";
+    spit(wav, "an earlier export");
+    test::FailingCard card;
+    test::UseFileSystem use(card);
+    bool merge = true;
+    SECTION("merge, a clip that will not open") { unopenable(clips / "b.wav"); }
+    SECTION("merge, a clip that is gone") { fs::remove(clips / "b.wav"); }
+    SECTION("merge, a read that fails") { card.failRead((clips / "b.wav").string()); }
+    SECTION("export, a clip that will not open") { merge = false; unopenable(clips / "b.wav"); }
+    SECTION("export, a clip that is gone") { merge = false; fs::remove(clips / "b.wav"); }
+    SECTION("export, a read that fails") { merge = false; card.failRead((clips / "b.wav").string()); }
+
+    if (merge) REQUIRE(r.engine->requestMerge(0b0110, 0, 1));
+    else REQUIRE(r.engine->requestExportWav());
+    CHECK(editEnd(r) == SongOpState::Failed);
+
+    CHECK(slurp(wav) == "an earlier export");
+    CHECK_FALSE(fs::exists(wav.string() + ".tmp"));
+    CHECK_FALSE(fs::exists(clips / "merge_01.wav"));
+    if (!merge) {
+        const auto report = r.engine->editReport();
+        REQUIRE(report.size() == 1);
+        CHECK(report[0] == "b.wav cannot be read.");
+    }
+    {
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        const AudioSong& s = r.engine->song();
+        REQUIRE(s.tracks[1].clips.size() == 1);
+        REQUIRE(s.tracks[2].clips.size() == 1);
+        CHECK(s.tracks[1].clips[0].file == "a.wav");
+        CHECK(s.tracks[2].clips[0].file == "b.wav");
+    }
+    r.engine.reset();                                     // its worker asks the card until then
+}
+
+TEST_CASE("a clip shorter than its header says is mixed down as it plays", "[song][exportwav][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    placeClip(r, "a.wav", 1000, 1, 0, 1);
+    r.engine->commit();
+    const fs::path clip = r.clipsDir("Demo") / "a.wav";
+    fs::resize_file(clip, fs::file_size(clip) / 2);
+    REQUIRE(r.engine->requestExportWav());
+    CHECK(editEnd(r) == SongOpState::Ready);
+}
+
+TEST_CASE("an export that cannot take its name keeps the one before", "[song][exportwav][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    placeClip(r, "a.wav", 1000, 1, 0, 1);
+    r.engine->commit();
+    const fs::path wav = r.clipsDir("Demo").parent_path() / "Demo.wav";
+    spit(wav, "an earlier export");
+    test::FailingCard card;
+    test::UseFileSystem use(card);
+    card.failStat(wav.string());
+    REQUIRE(r.engine->requestExportWav());
+    CHECK(editEnd(r) == SongOpState::Failed);
+    CHECK(slurp(wav) == "an earlier export");
+    r.engine.reset();                                     // its worker asks the card until then
+}
+
 TEST_CASE("a frozen file an undo step plays from a block is kept", "[song][freeze][save]") {
     Rig r;
     REQUIRE(r.open("Demo"));

@@ -5,6 +5,8 @@
 
 #include "SongEngineImpl.hpp"
 
+#include "../util/JsonFile.hpp"
+
 namespace crosspad {
 
 bool SongEngine::Impl::requestTempo(float bpm) {
@@ -133,6 +135,16 @@ SongOpState SongEngine::Impl::doTempo(float bpm) {
     return SongOpState::Ready;
 }
 
+/// Worker: @p n frames of @p sg into io_, from sample @p from of the song on, for
+/// a mix that goes to the card. False when its file will not open or the card
+/// fails a read: that silence would be saved as if it were the take. A file
+/// shorter than its header says is silent past its end, as it plays.
+bool SongEngine::Impl::readForMix(ClipReader& r, const Segment& sg, uint32_t from, uint32_t n) {
+    if (r.path != sg.path && !(p.storageReady() && r.open(sg.path))) return false;
+    readAt(r, from - sg.start + sg.offset, sg.step, io_, n);
+    return !r.readFailed;
+}
+
 /// Worker: the tracks in @p mask mixed down, [fromBar, toBar) and on to the
 /// end of any block that starts inside, into one clip on the lowest of
 /// them -- see ISongEngine::requestMerge. Read from a copy of the song,
@@ -186,7 +198,8 @@ SongOpState SongEngine::Impl::doMerge(uint32_t mask, uint32_t fromBar, uint32_t 
     w.reserve(b - a);                           // the card's clusters found now, not per chunk
     ClipReader rd[kTracks];
     bool ok = true;
-    for (uint32_t f = a; f < b && ok;) {
+    std::string unread;
+    for (uint32_t f = a; f < b && ok && unread.empty();) {
         const uint32_t n = std::min(sz.chunkFrames, b - f);
         std::memset(acc_, 0, n * 8);
         for (int t = 0; t < kTracks; ++t) {
@@ -200,8 +213,10 @@ SongOpState SongEngine::Impl::doMerge(uint32_t mask, uint32_t fromBar, uint32_t 
                 if (sg.end <= f) continue;
                 if (sg.start >= f + n) break;
                 const uint32_t x = std::max(sg.start, f), y = std::min(sg.end, f + n);
-                if (rd[t].path != sg.path && !(p.storageReady() && rd[t].open(sg.path))) continue;
-                readAt(rd[t], x - sg.start + sg.offset, sg.step, io_, y - x);
+                if (!readForMix(rd[t], sg, x, y - x)) {
+                    unread = sg.path.substr(sg.path.find_last_of('/') + 1);
+                    break;
+                }
                 int32_t* d = acc_ + (x - f) * 2;
                 for (uint32_t k = 0; k < (y - x) * 2; ++k) d[k] += (int32_t)((float)io_[k] * gs[k & 1]);
             }
@@ -216,8 +231,9 @@ SongOpState SongEngine::Impl::doMerge(uint32_t mask, uint32_t fromBar, uint32_t 
         p.yieldIo();
     }
     for (auto& r : rd) r.close();
-    if (!w.close() || !ok) {
+    if (!w.close() || !ok || !unread.empty()) {
         std::remove(path.c_str());
+        if (!unread.empty()) logf(true, "merge: %s cannot be read", unread.c_str());
         return SongOpState::Failed;
     }
 
@@ -307,9 +323,10 @@ SongOpState SongEngine::Impl::doExportWav() {
     w.reserve(b);
     ClipReader rd[kTracks];
     bool ok = true;
+    std::string unread;
     int heard = 0;
     for (int t = 0; t < kTracks; ++t) heard += !arr.tracks[t].empty() && !copy.silenced(t);
-    for (uint32_t f = 0; f < b && ok;) {
+    for (uint32_t f = 0; f < b && ok && unread.empty();) {
         const uint32_t n = std::min(sz.chunkFrames, b - f);
         std::memset(acc_, 0, n * 8);
         for (int t = 0; t < kTracks; ++t) {
@@ -320,8 +337,10 @@ SongOpState SongEngine::Impl::doExportWav() {
                 if (sg.end <= f) continue;
                 if (sg.start >= f + n) break;
                 const uint32_t x = std::max(sg.start, f), y = std::min(sg.end, f + n);
-                if (rd[t].path != sg.path && !(p.storageReady() && rd[t].open(sg.path))) continue;
-                readAt(rd[t], x - sg.start + sg.offset, sg.step, io_, y - x);
+                if (!readForMix(rd[t], sg, x, y - x)) {
+                    unread = sg.path.substr(sg.path.find_last_of('/') + 1);
+                    break;
+                }
                 int32_t* d = acc_ + (x - f) * 2;
                 for (uint32_t k = 0; k < (y - x) * 2; ++k) d[k] += (int32_t)((float)io_[k] * gs[k & 1]);
             }
@@ -336,14 +355,12 @@ SongOpState SongEngine::Impl::doExportWav() {
         p.yieldIo();
     }
     for (auto& r : rd) r.close();
-    if (!w.close() || !ok) {
+    if (!w.close() || !ok || !unread.empty()) {
         std::remove(tmp.c_str());
-        lines.push_back("The card filled up, or would not take the file.");
+        lines.push_back(unread.empty() ? "The card filled up, or would not take the file." : unread + " cannot be read.");
         return finish(SongOpState::Failed);
     }
-    std::remove(path.c_str());
-    if (!fsx::rename(tmp, path)) {
-        std::remove(tmp.c_str());
+    if (!swapInWritten(tmp, path)) {
         lines.push_back("The mix was written but could not be named " + base + ".wav.");
         return finish(SongOpState::Failed);
     }
