@@ -242,6 +242,22 @@ TEST_CASE("an unsaved song is not written over another card's song of its name",
     }
 }
 
+TEST_CASE("a song is not written into another card's folder of its name", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    setBpm(r, 120.0f);
+    REQUIRE(waitFor([&] { return bpmOnCard(r, "Demo") == 120.0f; }, 8000));
+    const fs::path file = fs::path(r.platform.root) / "Demo" / "song.json";
+    const fs::path away = r.dir / "first card.json";
+    fs::rename(file, away);                               // its Demo has clips, and no song.json
+    setBpm(r, 133.0f);
+    REQUIRE(waitFor([&] { return r.engine->saveState() == SongSaveState::OtherSong; }, 8000));
+    CHECK_FALSE(fs::exists(file));
+    fs::rename(away, file);
+    CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 133.0f; }, 15000));
+    CHECK(waitFor([&] { return r.engine->saveState() == SongSaveState::Saved; }, 2000));
+}
+
 TEST_CASE("edits that could not be saved outlive an open that fails", "[song][save]") {
     Rig r;
     REQUIRE(r.open("Demo"));
@@ -611,7 +627,7 @@ TEST_CASE("scenes the card does not take wait in memory, and every song has its 
     SECTION("their song goes, and one is made under its name: they are not its") {
         fs::remove_all(a.parent_path());
         s.sweep(40);
-        CHECK(s.songs.scenesSaving == SongSaveState::Saved);
+        CHECK(s.songs.scenesSaving == SongSaveState::ScenesWait);
     }
 }
 
@@ -651,9 +667,11 @@ TEST_CASE("no more songs' scenes wait in memory than there is room for: the last
     }
     CHECK(files.size() == 5);
     CHECK(s.r.seq.eventCount() == 1);
-    CHECK(s.songs.scenesSaving == SongSaveState::Failing);
+    CHECK(s.songs.scenesSaving == SongSaveState::LastScenesUp);
     for (const fs::path& f : files) fs::remove_all(f.string() + ".tmp");
     s.sweep(80);
+    CHECK(s.songs.scenesSaving == SongSaveState::Saved);
+    CHECK(s.r.seq.eventCount() == 0);                     // the open song's own, at last
     for (const fs::path& f : files) CHECK(s.pads(f) == std::vector<int>{5});
 }
 
@@ -684,13 +702,46 @@ TEST_CASE("scenes are not written over another card's song of the same name", "[
         s.hit(3);
         s.sweep(1);
         CHECK(s.pads(a) == std::vector<int>{3});
-        CHECK(s.songs.scenesSaving == SongSaveState::Saved);
+        CHECK(s.songs.scenesSaving == SongSaveState::ScenesWait);     // the first card's, in memory
     }
     for (const char* suffix : {".tmp", ".bak"}) fs::remove(a.string() + suffix);
     spit(a, mine);                                        // the first card again
     s.sweep(80);
     CHECK(s.pads(a) == std::vector<int>{5, 7});
     if (opened) CHECK(s.r.seq.eventCount() == 1);         // still what the other card's song has
+}
+
+TEST_CASE("scenes are not given to another card's song that has none", "[song][scenes][save]") {
+    ScenesRig s;
+    const fs::path a = s.open("a");
+    s.sweep(1);
+    s.hit(5);
+    s.sweep(1);
+    const bool left = GENERATE(false, true);              // in memory only, or still up
+    const bool reread = GENERATE(false, true);
+    const fs::path away = s.r.dir / "first card";
+    s.hit(6);
+    if (left) {
+        fs::create_directories(a.string() + ".tmp/x");
+        s.open("b");
+        s.sweep(1);
+        REQUIRE(s.songs.scenesSaving == SongSaveState::Failing);
+        fs::remove_all(a.string() + ".tmp");
+    }
+    fs::rename(a.parent_path(), away);
+    const bool folder = GENERATE(false, true);
+    if (folder) fs::create_directories(a.parent_path());  // its "a" plays clips only
+    if (reread) s.scenes.reread();
+    s.sweep(40);
+    CHECK_FALSE(fs::exists(a));
+    CHECK(s.songs.scenesSaving == (left ? SongSaveState::ScenesWait : folder ? SongSaveState::OtherSong : SongSaveState::Failing));
+
+    fs::remove_all(a.parent_path());
+    fs::rename(away, a.parent_path());                    // the first card again
+    if (!left) s.hit(7);
+    s.sweep(80);
+    CHECK(s.pads(a) == (left ? std::vector<int>{5, 6} : std::vector<int>{5, 6, 7}));
+    CHECK(s.songs.scenesSaving == SongSaveState::Saved);
 }
 
 TEST_CASE("a song deleted takes its scenes with it", "[song][scenes][save]") {
@@ -745,6 +796,7 @@ TEST_CASE("the old shared scenes are not given up because they would not open on
     for (int i = 0; i < 2; ++i) s.scenes.sweep(s.root());
     CHECK_FALSE(fs::exists(mark));
     CHECK(s.scenes.currentFile().empty());
+    CHECK(s.songs.scenesSaving == SongSaveState::ScenesNotRead);
 
     SECTION("it reads: they are the song's") {
         fs::remove(shared);

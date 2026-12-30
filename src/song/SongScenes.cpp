@@ -104,20 +104,15 @@ bool SongScenes::park()
     log(true, current_ + ": kept in memory until the card takes them");
     parked_.push_back({current_, std::move(scenes), own_});
     /* Said before the sequencer has nothing to save: scenesSaved() is asked in between. */
-    if (ISongEngine* se = getPlatformServices().songEngine; se && saving_ == SongSaveState::Failing)
-        se->setScenesSaveState(saving_);
+    if (ISongEngine* se = getPlatformServices().songEngine)
+        se->setScenesSaveState(saving_ == SongSaveState::Failing ? saving_ : SongSaveState::ScenesWait);
     seq_.clearDirty();
     return true;
 }
 
 SongScenes::Landing SongScenes::land(Parked& parked)
 {
-    /* A file that was theirs and is gone is no place for them: the folder is
-     * another card's song, or one made anew under the name. */
-    std::string copy;
     if (missing(folderOf(parked.path))) return Landing::OtherSong;
-    if (!newestCopy(parked.path, copy)) return Landing::Failed;
-    if (copy.empty() && parked.own.wasThere()) return Landing::OtherSong;
     if (SequenceStore::savePacked(*parked.scenes, parked.path, &parked.own)) {
         log(false, "saved at last: " + parked.path);
         return Landing::Saved;
@@ -241,7 +236,10 @@ bool SongScenes::bringParked(const std::string& path)
 void SongScenes::switchTo(const std::string& cardRoot, const Wanted& want)
 {
     /* Without a card nothing is there, and none of it is known to be gone. */
-    if (!cardAnswers(cardRoot) || !leaveCurrent()) return;
+    if (!cardAnswers(cardRoot)) return;
+    const bool left = leaveCurrent();
+    lastUp_ = !left && parked_.size() >= kMaxParked;
+    if (!left) return;
     const std::string& path = want.path;
     reread_.store(false, std::memory_order_relaxed);
     generation_ = want.generation;
@@ -278,8 +276,11 @@ void SongScenes::sweep(const std::string& cardRoot)
 {
     pass(cardRoot);
     if (ISongEngine* se = getPlatformServices().songEngine)
-        se->setScenesSaveState(saving_ != SongSaveState::Saved ? saving_
-                             : parkedFailing_ && !parked_.empty() ? SongSaveState::Failing : SongSaveState::Saved);
+        se->setScenesSaveState(lastUp_                           ? SongSaveState::LastScenesUp
+                               : saving_ != SongSaveState::Saved ? saving_
+                               : parked_.empty()                 ? SongSaveState::Saved
+                               : parkedFailing_                  ? SongSaveState::Failing
+                                                                 : SongSaveState::ScenesWait);
 }
 
 void SongScenes::pass(const std::string& cardRoot)
@@ -303,14 +304,16 @@ void SongScenes::pass(const std::string& cardRoot)
         if (seq_.state() == SequencerState::Idle) switchTo(cardRoot, want);
         return;
     }
+    lastUp_ = false;
     if (current_.empty()) return;
     if (reread_.exchange(false, std::memory_order_acquire)) {
+        OwnFile was = own_;
         switch (readOwn(current_, own_) ? SequenceStore::open(seq_, current_) : SequenceLoad::Unreadable) {
         case SequenceLoad::Loaded: saving_ = SongSaveState::Saved; return;
         /* The file is somebody else's newer one: what is up here is not saved
          * over it. Read as another song's is, until it reads. */
         case SequenceLoad::Unreadable: setCurrent(""); return;
-        case SequenceLoad::Absent: break;
+        case SequenceLoad::Absent: own_ = std::move(was); break;        // gone, and still the one these are for
         }
     }
 

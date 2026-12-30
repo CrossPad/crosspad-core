@@ -609,7 +609,10 @@ struct SongEngine::Impl {
     bool snapshotPending(const std::string& ref);
     bool usesPending() const { return (int32_t)(usesAsked_.load() - usesAnswered_.load()) > 0; }
     ElementUses usesIndex();
-    bool scenesSaved() const { return !seq_.dirty() && scenesSaving_.load() != SongSaveState::Failing; }
+    bool scenesSaved() const {
+        const SongSaveState s = scenesSaving_.load();
+        return !seq_.dirty() && (s == SongSaveState::Saved || s == SongSaveState::ScenesNotRead);
+    }
     bool requestCopyElements(const std::vector<ElementFork>& forks, const std::vector<std::string>& rewrites,
                              const std::map<std::string, std::string>& copied);
     std::map<std::string, std::string> elementsCopied();
@@ -634,7 +637,7 @@ struct SongEngine::Impl {
     SongSaveState saveState() const {
         for (const SongSaveState s : {songSaving_.load(), scenesSaving_.load()})
             if (s != SongSaveState::Saved) return s;
-        return saveReq_.load() || seq_.dirty() ? SongSaveState::Waiting : SongSaveState::Saved;
+        return savedGen_.load() != changeGen_.load() || seq_.dirty() ? SongSaveState::Waiting : SongSaveState::Saved;
     }
     void setScenesSaveState(SongSaveState s) { scenesSaving_.store(s); }
     bool songDeleted(uint32_t generation) const { return generation && generation == deletedGen_.load(); }
@@ -1122,6 +1125,7 @@ private:
     std::atomic<bool> openReq_{false}, saveReq_{false}, playReq_{false};
     std::atomic<int64_t> saveAtUs_{0};            // a committed song is saved from then on
     std::atomic<uint32_t> changeGen_{0};          // moves with every change of song_ that is to be saved
+    std::atomic<uint32_t> savedGen_{0};           // changeGen_ of what the card has
     std::atomic<SongSaveState> songSaving_{SongSaveState::Saved};     // worker: how the last save of song_ went
     std::atomic<SongSaveState> scenesSaving_{SongSaveState::Saved};   // SongScenes': setScenesSaveState()
     uint32_t saveRetryMs_ = kSaveRetryMs;         // worker

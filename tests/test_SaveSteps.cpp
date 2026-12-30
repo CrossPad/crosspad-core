@@ -235,6 +235,17 @@ TEST_CASE("a save that fails at any step costs neither the file nor the next sav
                 REQUIRE(reads(there) == kTheirs);
             }
 
+            /* A card where the song has no such file: not a place for this one either. */
+            if (own.wasThere()) {
+                Dir other;
+                const std::string there = (other.path / "song.json").string();
+                OwnFile mine = own;
+                REQUIRE_FALSE(write(there, 4, mine));
+                REQUIRE(mine.foreign());
+                REQUIRE(mine.wasThere());
+                REQUIRE(fs::is_empty(other.path));
+            }
+
             REQUIRE(write(path, 4, own));
             REQUIRE(slurp(path) == text(4));
             REQUIRE_FALSE(fs::exists(path + ".tmp"));

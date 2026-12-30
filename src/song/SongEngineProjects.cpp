@@ -313,6 +313,7 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
         /* An element open until now was left to come here: its blocks are baked first. */
         leftRef_ = opened_ && is_element_ref(song_.name) && song_.name != name ? song_.name : std::string();
         saveReq_.store(false);      // edits of the last song that could not be saved go with it
+        savedGen_.store(changeGen_.load());
         songSaving_.store(SongSaveState::Saved);
         saveRetryMs_ = kSaveRetryMs;
         ownSong_ = std::move(own);
@@ -401,6 +402,7 @@ SongOpState SongEngine::Impl::doDelete() {
      * another is open there is none. */
     opened_ = false;
     saveReq_.store(false);
+    savedGen_.store(changeGen_.load());
     {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
         song_ = AudioSong();
@@ -424,18 +426,20 @@ SongOpState SongEngine::Impl::doDelete() {
 /// False when the card did not take it: it is tried again until it does, so a
 /// card out for a moment, or no memory just then, does not cost the last edits.
 bool SongEngine::Impl::doSave() {
+    const uint32_t changes = changeGen_.load();
     AudioSong copy;
     {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
-        if (!opened_) return true;
+        if (!opened_) { savedGen_.store(changes); return true; }
         copy = song_;
     }
-    if (live::cardReadOnly()) return true;   // the CrossPad shown here saves its own
+    if (live::cardReadOnly()) { savedGen_.store(changes); return true; }   // the CrossPad shown here saves its own
     const int64_t t0 = p.nowUs();
     const bool card = p.storageReady();
     const bool ok = card && copy.save(&ownSong_);
     dbgMax(dbgSaveMaxUs_, p.nowUs() - t0);
     if (ok) {
+        savedGen_.store(changes);
         songSaving_.store(SongSaveState::Saved);
         saveRetryMs_ = kSaveRetryMs;
         refusedFor_.clear();

@@ -128,6 +128,7 @@ private:
     Backoff saveAgain_;               // the sweep's
     std::vector<Parked> parked_;      // the sweep's
     bool parkedFailing_ = false;      // the sweep's: the card is theirs and does not take them
+    bool lastUp_ = false;             // the sweep's: another song is open, and current_'s could not be parked
     Backoff parkedAgain_;             // the sweep's
     std::atomic<bool> saveNow_{false};
     std::atomic<bool> reread_{false};

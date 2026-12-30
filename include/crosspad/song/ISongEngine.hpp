@@ -39,7 +39,10 @@ enum class SongSaveState : uint8_t {
     Failing,        ///< the card did not take them: no card, a full one, an error. They are tried again
     OtherSong,      ///< the card holds another song under this name -- another card, or a computer wrote it --
                     ///< and it is left as it is. Written once this song is back; opening the name shows the card's
-    ScenesNotRead,  ///< its scenes cannot be read: none are up, and what is played is not kept
+    ScenesNotRead,  ///< its scenes cannot be read yet: none are up, and what is played may not be kept
+    ScenesWait,     ///< its own are on the card. Another song's are in memory only: this is not their card
+    LastScenesUp,   ///< the last song's scenes are still up, and played into: the card does not take them, and
+                    ///< no more songs' fit in memory
 };
 
 /// Where opening a project is.

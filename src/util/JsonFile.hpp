@@ -97,8 +97,8 @@ inline bool readOwn(const std::string& path, OwnFile& own)
 
 /// What @p write(JsonFileWriter&) writes as @p path, through .tmp and .bak: a full
 /// card, a card pulled out or a reset costs this save, never the file already
-/// there. With @p own, only over a file that is the writer's: own->foreign() when
-/// it is not.
+/// there. With @p own, only over a file that is the writer's, and only where that
+/// file is, once it was there: own->foreign() when the folder is somebody else's.
 template <typename Write>
 bool writeThrough(const std::string& path, OwnFile* own, Write write)
 {
@@ -110,6 +110,12 @@ bool writeThrough(const std::string& path, OwnFile* own, Write write)
         if (!fileMarkOf(copy, there)) return false;
         if (!own->knows(there)) { own->setForeign(true); return false; }
         own->holds(there);
+    } else if (own && own->wasThere()) {
+        /* It does not go by itself: this is another card, whose song of the
+         * name has no such file. */
+        const std::string folder = path.substr(0, path.find_last_of('/'));
+        own->setForeign(getFileSystem().stat(folder.c_str(), nullptr) == FsStat::Found);
+        return false;
     }
     const std::string tmp = path + ".tmp";
     /* The newest copy is not written over: it is the file first. */
