@@ -54,6 +54,10 @@ target_link_libraries(crosspad_core_tests PRIVATE
     Catch2::Catch2
     ZLIB::ZLIB
 )
+if(NOT MSVC)
+    # What core no longer wants called is still tested while it is there.
+    target_compile_options(crosspad_core_tests PRIVATE -Wno-deprecated-declarations)
+endif()
 
 # test_SaveSteps.cpp stands between the code and stdio, to fail a save at each of
 # its steps. GNU ld and lld can do that; elsewhere those cases are left out.

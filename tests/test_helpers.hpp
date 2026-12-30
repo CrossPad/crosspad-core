@@ -99,10 +99,13 @@ public:
         msgs.push_back(m);
     }
 
+    void sendSysEx(const uint8_t*, size_t) override { ++sysex; }
+
     size_t count() const { return msgs.size(); }
     void clear() { msgs.clear(); }
 
     std::vector<Msg> msgs;
+    int sysex = 0;
 };
 
 // ── In-memory key-value store ──

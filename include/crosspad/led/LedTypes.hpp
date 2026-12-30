@@ -16,6 +16,7 @@ struct PadLedState {
     std::atomic<bool> isDimmed{false};   ///< a Loop pad muted or waiting for its bar
     std::atomic<uint8_t> velocity{0};
     std::atomic<uint8_t> pressure{0};
+    std::atomic<bool> hasPressure{false};   ///< @c pressure is of the press under way
     uint8_t midiNote = 0;
     RgbColor color{0, 0, 0};
     // Match Pad's kit defaults (Pad.hpp: 0x20FF10 / 0xFF1020) so pads look

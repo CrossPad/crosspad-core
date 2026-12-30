@@ -63,7 +63,8 @@ public:
     /// The pad is released: repaint it.
     void notifyNoteOff(uint8_t padIdx, uint8_t velocity = 0);
     /// Live pressure (0-127) on the pad; in KeypadFeedbackMode::AFTERTOUCH
-    /// a held pad's brightness follows it.
+    /// a held pad's brightness follows it. A press starts at the brightness of
+    /// its velocity and stays there until its first pressure.
     void notifyAftertouch(uint8_t padIdx, uint8_t pressure);
     /// A sample started or stopped sounding on the pad.
     void notifyNotePlay(uint8_t padIdx, bool isPlaying);
@@ -108,7 +109,7 @@ public:
     // ── Modes ───────────────────────────────────────────────────────────
     /// Record the animation mode; KeypadAnimationMode::NONE also calls
     /// stopAnimation(). Animations themselves run in PadAnimator.
-    void setAnimationMode(KeypadAnimationMode mode);
+    [[deprecated("no known caller")]] void setAnimationMode(KeypadAnimationMode mode);
     /// How the pads light when pressed (see KeypadFeedbackMode).
     void setFeedbackMode(KeypadFeedbackMode mode);
     /// The current feedback mode.
@@ -133,12 +134,12 @@ public:
 
     // ── Callbacks ───────────────────────────────────────────────────────
     /// Called on every pad press and release (notifyNoteOn()/notifyNoteOff()).
-    void setNoteOnCallback(KeypadNoteOnCallback callback);
+    [[deprecated("no known caller")]] void setNoteOnCallback(KeypadNoteOnCallback callback);
     /// Called on every pressure change.
-    void setAftertouchCallback(KeypadAftertouchCallback callback);
+    [[deprecated("no known caller")]] void setAftertouchCallback(KeypadAftertouchCallback callback);
     /// Set the per-pad animation-complete callback. Animations run in
     /// PadAnimator; for the end of one, use PadAnimator::setCompletionCallback().
-    void setAnimationCompleteCallback(KeypadAnimationCompleteCallback callback);
+    [[deprecated("no known caller")]] void setAnimationCompleteCallback(KeypadAnimationCompleteCallback callback);
     /// The function that colours every pad in KeypadFeedbackMode::APP_DEFINED.
     void setCustomColorCallback(KeypadCustomColorCallback callback);
 
@@ -187,6 +188,7 @@ private:
     // Internal
     void refreshOrMarkDirty();
     void updateSingleLED(uint8_t padIdx);
+    void setPressure(uint8_t padIdx, uint8_t pressure);
     void updateDefaultColors();
     RgbColor calculatePadColor(uint8_t padIdx);
     void applyBrightness(RgbColor& color);
