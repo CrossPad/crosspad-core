@@ -784,8 +784,7 @@ bool SongEngine::Impl::step(std::vector<Snapshot>& from, std::vector<Snapshot>& 
         stop();
         if (now > 0.0f) seq_.setClickBpm(now);
     }
-    saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-    saveReq_.store(true);
+    saveSoon();
     p.wake();
     return true;
 }

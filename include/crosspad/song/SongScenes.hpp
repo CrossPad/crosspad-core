@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "crosspad/platform/OwnFile.hpp"
+#include "crosspad/sequencer/SequenceStore.hpp"
+
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace crosspad {
 
 class PatternSequencer;
+enum class SongSaveState : uint8_t;
 
 /**
  * @brief The sequencer's scenes as the open song's: read from its folder and
@@ -26,6 +32,12 @@ class PatternSequencer;
  * plays it on the new kit's pads, the way a drum machine swaps its sounds.
  * Scenes used to live beside each kit; a card still on that adopts its
  * booting kit's file once, when it has no other.
+ *
+ * Another song's scenes come in when it opens, whatever the card does with the
+ * last one's: those it does not take are kept in memory (Parked) and written
+ * when it does. They go only over their own file (OwnFile), so a card with a
+ * song of the same name keeps its scenes, and the parked ones wait for theirs.
+ * How it goes is told to the song engine (ISongEngine::saveState()).
  *
  * The platform runs sweep() from a task of its own every half second or so,
  * and only while a card is in: a card write belongs neither on the UI thread
@@ -65,11 +77,42 @@ public:
     void sweep(const std::string& cardRoot);
 
 private:
-    std::string wantedFile(const std::string& cardRoot, bool& hasSeqTrack);
+    /// The open song's scenes file, "" while no song is open.
+    struct Wanted {
+        std::string path;
+        uint32_t generation = 0;       ///< ISongEngine::openGeneration()
+        bool hasSeqTrack = false;
+    };
+    /// Scenes the card did not take, of a song no longer open.
+    struct Parked {
+        std::string path;
+        std::shared_ptr<const PackedScenes> scenes;
+        OwnFile own;
+    };
+    /// Sweeps left out between two tries, twice as many each time it fails.
+    struct Backoff {
+        uint8_t step = 0, left = 0;
+        bool due() { return left == 0 || left-- == 0; }
+        void failed() { left = step; step = step == 0 ? 1 : step < kMostSkipped ? step * 2 : step; }
+        void done() { step = left = 0; }
+    };
+    static constexpr uint8_t kMostSkipped = 32;
+    /// Songs whose scenes wait in memory at once; with more, the last one's stay up.
+    static constexpr size_t kMaxParked = 4;
+
+    enum class Landing : uint8_t { Saved, Failed, OtherSong };
+
+    Wanted wanted(const std::string& cardRoot);
+    void pass(const std::string& cardRoot);
     void setCurrent(const std::string& path);
     bool save(const char* why);
+    bool park();
+    Landing land(Parked& parked);
+    void landParked(const std::string& cardRoot);
+    bool leaveCurrent();
+    bool bringParked(const std::string& path);
     void adopt(const std::string& cardRoot, const std::string& path, bool hasSeqTrack);
-    void switchTo(const std::string& cardRoot, const std::string& path, bool hasSeqTrack);
+    void switchTo(const std::string& cardRoot, const Wanted& want);
     void log(bool warning, const std::string& msg) { if (log_) log_(warning, msg.c_str()); }
 
     PatternSequencer& seq_;
@@ -79,10 +122,13 @@ private:
     std::string shownFile_;           // current_ for other threads, under pathMutex_
     std::string current_;             // the sweep's; empty until a file was read
     std::string warned_;              // the sweep's: an unreadable file said once
-    bool saveFailed_ = false;         // the sweep's: said once
-    uint64_t mark_ = 0;               // the sweep's: what current_ held when read or written last (fileMarkOf())
-    std::string heldFor_;             // the sweep's: the song waiting for current_'s scenes to be saved, and
-    uint32_t heldGen_ = 0;            // ISongEngine::openGeneration() then
+    uint32_t generation_ = 0;         // the sweep's: the open current_ was read in for
+    OwnFile own_;                     // the sweep's: what current_'s file may hold
+    SongSaveState saving_{};          // the sweep's: how the last save of current_ went
+    Backoff saveAgain_;               // the sweep's
+    std::vector<Parked> parked_;      // the sweep's
+    bool parkedFailing_ = false;      // the sweep's: the card is theirs and does not take them
+    Backoff parkedAgain_;             // the sweep's
     std::atomic<bool> saveNow_{false};
     std::atomic<bool> reread_{false};
 };

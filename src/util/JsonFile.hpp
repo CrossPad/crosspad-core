@@ -3,6 +3,7 @@
 
 #include "JsonStdio.hpp"
 #include "crosspad/platform/IFileSystem.hpp"
+#include "crosspad/platform/OwnFile.hpp"
 
 #include <ArduinoJson.h>
 
@@ -14,7 +15,8 @@ namespace crosspad {
 /// @p tmp, whole and closed, in @p path's place. The old file steps aside as
 /// .bak and goes only once the new one is in: rename() does not replace on
 /// FatFs. With no @p path -- a save cut between its renames -- the .bak is the
-/// file, and stays until then too. False leaves what was there, and no @p tmp.
+/// file, and stays until then too. False leaves what was there, and no @p tmp --
+/// unless the old file could not be put back: then the .tmp is the newest copy.
 inline bool swapInWritten(const std::string& tmp, const std::string& path)
 {
     const std::string bak = path + ".bak";
@@ -26,63 +28,109 @@ inline bool swapInWritten(const std::string& tmp, const std::string& path)
         hadOld = std::rename(path.c_str(), bak.c_str()) == 0;
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        if (hadOld) std::rename(bak.c_str(), path.c_str());
-        std::remove(tmp.c_str());
+        if (!hadOld || std::rename(bak.c_str(), path.c_str()) == 0) std::remove(tmp.c_str());
         return false;
     }
     std::remove(bak.c_str());
     return true;
 }
 
-/// @p mark: what @p path holds (fileMark()), 0 when there is no such file.
-/// False when the card did not say.
+/// @p mark: what @p path holds (fileMark()). False when it could not be read.
 inline bool fileMarkOf(const std::string& path, uint64_t& mark)
 {
-    mark = 0;
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return getFileSystem().stat(path.c_str(), nullptr) == FsStat::Missing;
+    if (!f) return false;
     uint8_t buf[256];
-    uint64_t m = kFileMarkStart;
-    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) m = fileMark(m, buf, n);
+    mark = kFileMarkStart;
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) mark = fileMark(mark, buf, n);
     const bool read = std::ferror(f) == 0;
     std::fclose(f);
-    if (read) mark = m;
     return read;
 }
 
-/// @p path is JSON to its end, not one cut short. Keeps none of it.
-inline bool wholeJson(const std::string& path)
+enum class JsonThere : uint8_t { No, Whole, Cut, NotRead };
+
+/// Whether @p path is JSON to its end or one cut short. Keeps none of it.
+inline JsonThere jsonThere(const std::string& path)
 {
     FILE* f = std::fopen(path.c_str(), "r");
-    if (!f) return false;
+    if (!f) return getFileSystem().stat(path.c_str(), nullptr) == FsStat::Missing ? JsonThere::No : JsonThere::NotRead;
     JsonDocument none, doc;
     none.set(false);
     JsonFileReader in(f);
     const DeserializationError err = deserializeJson(doc, in, DeserializationOption::Filter(none));
+    const bool failed = std::ferror(f) != 0 || err == DeserializationError::NoMemory;
     std::fclose(f);
-    return !err;
+    return failed ? JsonThere::NotRead : err ? JsonThere::Cut : JsonThere::Whole;
 }
 
-/// @p doc as @p path, through .tmp and .bak: a full card, a card pulled out or a
-/// reset costs this save, never the file already there. A document that ran out
-/// of memory is missing values without a word, and is not written. @p mark, when
-/// given, is what the file holds after it (fileMarkOf()).
-inline bool writeJsonFile(const JsonDocument& doc, const std::string& path, uint64_t* mark = nullptr)
+/// @p copy: the file a reader of @p path gets -- @p path, else what a save cut
+/// between its renames left: a whole .tmp, or the .bak -- or "" when there is
+/// none. False when the card did not say.
+inline bool newestCopy(const std::string& path, std::string& copy)
 {
-    if (doc.overflowed()) return false;
+    copy.clear();
+    const FsStat there = getFileSystem().stat(path.c_str(), nullptr);
+    if (there == FsStat::Found) copy = path;
+    if (there != FsStat::Missing) return there == FsStat::Found;
+    const JsonThere tmp = jsonThere(path + ".tmp");
+    if (tmp == JsonThere::Whole) copy = path + ".tmp";
+    if (tmp == JsonThere::Whole || tmp == JsonThere::NotRead) return tmp == JsonThere::Whole;
+    const FsStat bak = getFileSystem().stat((path + ".bak").c_str(), nullptr);
+    if (bak == FsStat::Found) copy = path + ".bak";
+    return bak != FsStat::Failed;
+}
+
+/// @p own from the card, before @p path is read: what its newest copy holds, or
+/// nothing where there is none. False when the card did not say.
+inline bool readOwn(const std::string& path, OwnFile& own)
+{
+    own.clear();
+    std::string copy;
+    if (!newestCopy(path, copy)) return false;
+    if (copy.empty()) return true;
+    uint64_t mark = 0;
+    if (!fileMarkOf(copy, mark)) return false;
+    own.holds(mark);
+    return true;
+}
+
+/// What @p write(JsonFileWriter&) writes as @p path, through .tmp and .bak: a full
+/// card, a card pulled out or a reset costs this save, never the file already
+/// there. With @p own, only over a file that is the writer's: own->foreign() when
+/// it is not.
+template <typename Write>
+bool writeThrough(const std::string& path, OwnFile* own, Write write)
+{
+    if (own) own->setForeign(false);
+    std::string copy;
+    if (!newestCopy(path, copy)) return false;
+    if (own && !copy.empty()) {
+        uint64_t there = 0;
+        if (!fileMarkOf(copy, there)) return false;
+        if (!own->knows(there)) { own->setForeign(true); return false; }
+        own->holds(there);
+    }
     const std::string tmp = path + ".tmp";
-    /* A save cut between its renames left the newest copy as the .tmp: it is
-     * the file, and this one must not be written over it. */
-    if (getFileSystem().stat(path.c_str(), nullptr) == FsStat::Missing && wholeJson(tmp) &&
-        std::rename(tmp.c_str(), path.c_str()) != 0) return false;
+    /* The newest copy is not written over: it is the file first. */
+    if (copy == tmp && std::rename(tmp.c_str(), path.c_str()) != 0) return false;
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return false;
     JsonFileWriter out{f};
-    serializeJson(doc, out);
+    write(out);
+    if (own) own->mayHold(out.mark);       // from here it can be there, whatever the card answers
     if (!closeWritten(f)) { std::remove(tmp.c_str()); return false; }
     if (!swapInWritten(tmp, path)) return false;
-    if (mark) *mark = out.mark;
+    if (own) own->holds(out.mark);
     return true;
+}
+
+/// @p doc as @p path (writeThrough()). A document that ran out of memory is
+/// missing values without a word, and is not written.
+inline bool writeJsonFile(const JsonDocument& doc, const std::string& path, OwnFile* own = nullptr)
+{
+    if (doc.overflowed()) return false;
+    return writeThrough(path, own, [&](JsonFileWriter& out) { serializeJson(doc, out); });
 }
 
 } // namespace crosspad

@@ -7,10 +7,13 @@
 #include "song_engine_rig.hpp"
 #include "song_fakes.hpp"
 
+#include "../src/util/JsonFile.hpp"
 #include "crosspad/kit/PortableKitLoader.hpp"
 #include "crosspad/sequencer/SequenceStore.hpp"
 #include "crosspad/settings/SettingsIo.hpp"
 #include "crosspad/song/SongScenes.hpp"
+
+#include <catch2/generators/catch_generators.hpp>
 
 #include <fstream>
 
@@ -156,11 +159,51 @@ TEST_CASE("a song that could not be saved stays open, and is saved when the card
     }
 }
 
+TEST_CASE("going on without the edits is said of those edits only", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Other"));
+    REQUIRE(r.open("Demo"));
+    const fs::path block = fs::path(r.platform.root) / "Demo" / "song.json.tmp";
+    fs::create_directories(block);                        // nothing can be written there
+    setBpm(r, 133.0f);
+    CHECK(waitFor([&] { return r.engine->saveState() == SongSaveState::Failing; }));
+    openEnd(r, "Other");
+    CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);
+    setBpm(r, 140.0f);                                    // the player stays, and goes on
+    openEnd(r, "Other");
+    CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);
+    CHECK(openName(r) == "Demo");
+    openEnd(r, "Other");
+    CHECK(openName(r) == "Other");
+    CHECK(r.engine->saveState() == SongSaveState::Saved);
+}
+
+TEST_CASE("a song left as a .tmp by a power cut is saved after a save that failed", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    setBpm(r, 120.0f);
+    REQUIRE(waitFor([&] { return bpmOnCard(r, "Demo") == 120.0f; }, 8000));
+    REQUIRE(r.open("Other"));
+    const fs::path file = fs::path(r.platform.root) / "Demo" / "song.json";
+    fs::rename(file, file.string() + ".tmp");
+    REQUIRE(r.open("Demo"));
+    {
+        test::FullCard full(64);
+        setBpm(r, 133.0f);
+        REQUIRE(waitFor([&] { return r.engine->saveState() == SongSaveState::Failing; }));
+    }
+    CHECK(bpmOnCard(r, "Demo") == 120.0f);
+    setBpm(r, 134.0f);
+    CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 134.0f; }, 8000));
+}
+
 TEST_CASE("a song whose folder is not on the card keeps no other song shut", "[song][save]") {
     Rig r;
     REQUIRE(r.open("Demo"));
     fs::remove_all(r.platform.root);                      // another card in the slot
     setBpm(r, 133.0f);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);
+    CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);   // said first: those edits go
     CHECK(openEnd(r, "Other") == SongOpState::Ready);
     CHECK(openName(r) == "Other");
     CHECK_FALSE(fs::exists(fs::path(r.platform.root) / "Demo"));
@@ -183,10 +226,12 @@ TEST_CASE("an unsaved song is not written over another card's song of its name",
     r.platform.storage.store(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(7000));   // past the retry
     CHECK(slurp(file) == theirs);
+    CHECK(r.engine->saveState() == SongSaveState::OtherSong);
 
     SECTION("the first card is back") {
         spit(file, mine);
-        CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 133.0f; }, 8000));
+        CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 133.0f; }, 12000));
+        CHECK(waitFor([&] { return r.engine->saveState() == SongSaveState::Saved; }));
     }
     SECTION("the other card's song is opened") {
         CHECK(openEnd(r, "Demo") == SongOpState::Ready);
@@ -208,6 +253,8 @@ TEST_CASE("edits that could not be saved outlive an open that fails", "[song][sa
     unopenable(other);
     fs::rename(demo, away);                               // another card in the slot
     setBpm(r, 133.0f);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);
+    CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);
     CHECK(openEnd(r, "Other") == SongOpState::Ready);
     CHECK(r.engine->openError() == SongOpenError::NotRead);
     CHECK(openName(r) == "Demo");
@@ -436,14 +483,16 @@ TEST_CASE("an element is not deleted while a song that may play it cannot be rea
     Services svc(r.engine.get(), nullptr);
     const fs::path dir = writeElement(r, false);
     const fs::path other = fs::path(r.platform.root) / "Other" / "song.json";
-    SECTION("will not open") { unopenable(other); }
-    SECTION("written by a newer firmware") { spit(other, "{\"version\":9999}"); }
+    if (GENERATE(false, true)) unopenable(other);
+    else spit(other, "{\"version\":9999}");              // by a newer firmware
     REQUIRE(r.open("Demo"));
     REQUIRE(r.engine->requestDeleteElement(kElement));
     CHECK(editEnd(r) == SongOpState::Failed);
-    CHECK(r.engine->editReport() == std::vector<std::string>{"Other cannot be read: it may use this element."});
+    CHECK(r.engine->editReport() == std::vector<std::string>{"Other cannot be read: it may use this element.",
+                                                             "Delete it once more to go on all the same."});
     CHECK(fs::exists(dir / "song.json"));
-    fs::remove_all(other.parent_path());
+    SECTION("it never reads again: asked once more, it goes") {}
+    SECTION("it is gone") { fs::remove_all(other.parent_path()); }
     REQUIRE(r.engine->requestDeleteElement(kElement));
     CHECK(editEnd(r) == SongOpState::Ready);
 }
@@ -459,7 +508,25 @@ struct ScenesRig {
 
     ScenesRig() { r.clock.setBpm(120.0f); r.seq.resetScenes(); }
     std::string root() const { return r.dir.string(); }
+    void sweep(int n) { while (n-- > 0) scenes.sweep(root()); }
+    /// The pads hit in the scenes @p file holds.
+    static std::vector<int> pads(const fs::path& file) {
+        MetronomeNode clock;
+        clock.onPrepare(kBlock, kRate);
+        PatternSequencer seq;
+        seq.attach(&clock);
+        std::vector<int> out;
+        if (!SequenceStore::load(seq, file.string())) return out;
+        for (uint16_t i = 0; i < seq.eventCount(0); ++i) {
+            uint32_t ticks = 0;
+            uint8_t pad = 0, vel = 0;
+            if (seq.eventAtTicks(0, i, ticks, pad, vel)) out.push_back(pad);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
     fs::path open(const char* name) {
+        ++songs.generation;
         const fs::path dir = r.dir / "SONGS" / name;
         fs::create_directories(dir);
         songs.song() = AudioSong{};
@@ -504,37 +571,68 @@ TEST_CASE("a song left while its folder does not answer still saves its scenes",
     CHECK(fs::exists(file));
 }
 
-TEST_CASE("scenes that could not be saved are not replaced by the next song's", "[song][scenes][save]") {
+TEST_CASE("scenes the card does not take wait in memory, and every song has its own", "[song][scenes][save]") {
     ScenesRig s;
     const fs::path a = s.open("a");
     s.scenes.sweep(s.root());
     s.hit(5);
     const fs::path inTheWay = a.string() + ".tmp";
     fs::create_directories(inTheWay / "x");               // the write is refused
-    const fs::path b = s.open("b");
-    for (int i = 0; i < 3; ++i) s.scenes.sweep(s.root());
-    CHECK(s.r.seq.eventCount() == 1);
-    CHECK(s.scenes.currentFile() == a.string());
-    CHECK_FALSE(fs::exists(b));
+    fs::path b, c;
+    for (int i = 0; i < 5; ++i) {
+        b = s.open("b");
+        s.sweep(2);
+        CHECK(s.scenes.currentFile() == b.string());
+        if (!i) { CHECK(s.r.seq.eventCount() == 0); s.hit(7); s.sweep(1); }
+        c = s.open("c");
+        s.sweep(1);
+        CHECK(s.scenes.currentFile() == c.string());
+        CHECK(s.r.seq.eventCount() == 0);
+    }
+    CHECK(s.pads(b) == std::vector<int>{7});
+    CHECK_FALSE(fs::exists(a));
+    CHECK(s.songs.scenesSaving == SongSaveState::Failing);
 
-    SECTION("saved when the card takes them, then the next song's come in") {
+    SECTION("saved when the card takes them") {
         fs::remove_all(inTheWay);
-        s.scenes.sweep(s.root());
-        CHECK(fs::exists(a));
-        CHECK(s.scenes.currentFile() == b.string());
-        CHECK(s.r.seq.eventCount() == 0);
+        s.sweep(40);
+        CHECK(s.pads(a) == std::vector<int>{5});
+        CHECK(s.songs.scenesSaving == SongSaveState::Saved);
     }
-    SECTION("the song is opened once more: it gets its own, whatever the card takes") {
-        s.songs.generation++;
-        s.scenes.sweep(s.root());
-        CHECK(s.scenes.currentFile() == b.string());
-        CHECK(s.r.seq.eventCount() == 0);
+    SECTION("their song is opened again: they are up, and saved with what is played then") {
+        s.open("a");
+        s.sweep(1);
+        CHECK(s.r.seq.eventCount() == 1);
+        s.hit(9);
+        fs::remove_all(inTheWay);
+        s.sweep(40);
+        CHECK(s.pads(a) == std::vector<int>{5, 9});
     }
-    SECTION("the song they are of went: nothing to wait for") {
+    SECTION("their song goes, and one is made under its name: they are not its") {
         fs::remove_all(a.parent_path());
-        s.scenes.sweep(s.root());
-        CHECK(s.scenes.currentFile() == b.string());
+        s.sweep(40);
+        CHECK(s.songs.scenesSaving == SongSaveState::Saved);
     }
+}
+
+TEST_CASE("no more songs' scenes wait in memory than there is room for: the last ones stay up", "[song][scenes][save]") {
+    ScenesRig s;
+    std::vector<fs::path> files;
+    for (int i = 0; i < 12; ++i) {
+        const fs::path f = s.open(("s" + std::to_string(i)).c_str());
+        s.sweep(1);
+        if (s.scenes.currentFile() != f.string()) break;
+        files.push_back(f);
+        fs::create_directories(f.string() + ".tmp/x");
+        s.hit(5);
+        s.sweep(1);
+    }
+    CHECK(files.size() == 5);
+    CHECK(s.r.seq.eventCount() == 1);
+    CHECK(s.songs.scenesSaving == SongSaveState::Failing);
+    for (const fs::path& f : files) fs::remove_all(f.string() + ".tmp");
+    s.sweep(80);
+    for (const fs::path& f : files) CHECK(s.pads(f) == std::vector<int>{5});
 }
 
 TEST_CASE("scenes are not written over another card's song of the same name", "[song][scenes][save]") {
@@ -545,13 +643,60 @@ TEST_CASE("scenes are not written over another card's song of the same name", "[
     s.scenes.sweep(s.root());
     const std::string mine = slurp(a);
     REQUIRE_FALSE(mine.empty());
+    const std::string theirs = "{\"version\":1,\"scenes\":[]}";
     s.hit(7);
-    spit(a, "{\"version\":1,\"scenes\":[]}");              // another card went in
-    for (int i = 0; i < 3; ++i) s.scenes.sweep(s.root());
-    CHECK(slurp(a) == "{\"version\":1,\"scenes\":[]}");
-    spit(a, mine);                                        // and the first one again
-    s.scenes.sweep(s.root());
-    CHECK(slurp(a) != mine);
+    fs::remove(a);
+    /* Its file, or only what a cut save left there. */
+    spit(a.string() + GENERATE("", ".bak", ".tmp"), theirs);
+    s.sweep(3);
+    CHECK(s.songs.scenesSaving == SongSaveState::OtherSong);
+    std::string copy;
+    REQUIRE(newestCopy(a.string(), copy));
+    CHECK(slurp(copy) == theirs);
+
+    const bool opened = GENERATE(false, true);            // the other card's song: its own scenes come in
+    if (opened) {
+        s.open("a");
+        s.sweep(1);
+        CHECK(s.r.seq.eventCount() == 0);
+        s.hit(3);
+        s.sweep(1);
+        CHECK(s.pads(a) == std::vector<int>{3});
+        CHECK(s.songs.scenesSaving == SongSaveState::Saved);
+    }
+    for (const char* suffix : {".tmp", ".bak"}) fs::remove(a.string() + suffix);
+    spit(a, mine);                                        // the first card again
+    s.sweep(80);
+    CHECK(s.pads(a) == std::vector<int>{5, 7});
+    if (opened) CHECK(s.r.seq.eventCount() == 1);         // still what the other card's song has
+}
+
+TEST_CASE("a song deleted takes its scenes with it", "[song][scenes][save]") {
+    ScenesRig s;
+    s.songs.generation = 1;
+    const fs::path a = s.open("a");
+    s.sweep(1);
+    s.hit(5);
+    s.songs.deleted = s.songs.generation;
+    fs::remove_all(a.parent_path());
+    s.open("a");                                          // the only song: a new one under its name
+    s.sweep(3);
+    CHECK(s.r.seq.eventCount() == 0);
+    CHECK_FALSE(fs::exists(a));
+}
+
+TEST_CASE("a song renamed keeps scenes that were not saved yet", "[song][scenes][save]") {
+    ScenesRig s;
+    s.songs.generation = 1;
+    const fs::path a = s.open("a");
+    s.sweep(1);
+    s.hit(5);
+    const fs::path to = a.parent_path().parent_path() / "renamed";
+    fs::rename(a.parent_path(), to);
+    s.songs.song().dir = to.string();
+    s.sweep(2);
+    CHECK(s.r.seq.eventCount() == 1);
+    CHECK(s.pads(to / "sequences.json") == std::vector<int>{5});
 }
 
 TEST_CASE("no card is not a song without scenes", "[song][scenes][save]") {

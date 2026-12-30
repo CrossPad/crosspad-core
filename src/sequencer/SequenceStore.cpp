@@ -6,23 +6,20 @@
 #include <ArduinoJson.h>
 
 #include <cstdio>
+#include <new>
 
 namespace crosspad {
 
-bool SequenceStore::save(const PatternSequencer& seq, const std::string& path, uint64_t* mark)
+namespace {
+
+/* The caller is expected not to save while recording; a hit landing during
+ * the build below can still reach the file as a stale velocity, which the
+ * next save corrects. That is deliberate: locking the pattern for the
+ * length of a card write would stall the beat, and a wrong velocity in one
+ * event is a far smaller price. */
+void build(JsonDocument& doc, const PatternSequencer& seq)
 {
-    /* Written beside the real file and renamed over it (writeJsonFile). A card pulled or a board
-     * reset halfway through then costs the *new* take, never the one already
-     * on the card -- an SD write is not atomic and this file is the only copy
-     * of every groove on the board.
-     *
-     * The caller is expected not to save while recording; a hit landing during
-     * the build below can still reach the file as a stale velocity, which the
-     * next save corrects. That is deliberate: locking the pattern for the
-     * length of a card write would stall the beat, and a wrong velocity in one
-     * event is a far smaller price. */
-    JsonDocument doc;
-    doc["version"] = kVersion;
+    doc["version"] = SequenceStore::kVersion;
     doc["ppq"]     = (int)PatternSequencer::kPpq;
     doc["bpm"]     = seq.getClickBpm();
     doc["active"]  = seq.activeScene();
@@ -74,9 +71,41 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path, u
         pair.add(scene);
         pair.add(reps);
     }
-
-    return writeJsonFile(doc, path, mark);
 }
+
+void apply(PatternSequencer& seq, const JsonDocument& doc);
+
+} // namespace
+
+bool SequenceStore::save(const PatternSequencer& seq, const std::string& path, OwnFile* own)
+{
+    /* Written beside the real file and renamed over it. A card pulled or a board
+     * reset halfway through then costs the *new* take, never the one already
+     * on the card -- an SD write is not atomic and this file is the only copy
+     * of every groove on the board. */
+    JsonDocument doc;
+    build(doc, seq);
+    return writeJsonFile(doc, path, own);
+}
+
+struct PackedScenes { JsonDocument doc; };
+
+std::shared_ptr<const PackedScenes> SequenceStore::pack(const PatternSequencer& seq)
+{
+    std::shared_ptr<PackedScenes> out(new (std::nothrow) PackedScenes);
+    if (!out) return out;
+    build(out->doc, seq);
+    if (out->doc.overflowed()) return nullptr;
+    out->doc.shrinkToFit();
+    return out;
+}
+
+bool SequenceStore::savePacked(const PackedScenes& scenes, const std::string& path, OwnFile* own)
+{
+    return writeJsonFile(scenes.doc, path, own);
+}
+
+void SequenceStore::openPacked(PatternSequencer& seq, const PackedScenes& scenes) { apply(seq, scenes.doc); }
 
 bool SequenceStore::load(PatternSequencer& seq, const std::string& path)
 {
@@ -112,7 +141,14 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
         break;
     }
     if (!found) return any ? SequenceLoad::Unreadable : SequenceLoad::Absent;
+    apply(seq, doc);
+    return SequenceLoad::Loaded;
+}
 
+namespace {
+
+void apply(PatternSequencer& seq, const JsonDocument& doc)
+{
     /* Tempo first: every tick-to-sample conversion below reads it, and so does
      * the trim inside setSceneBars. */
     const float bpm = doc["bpm"] | 0.0f;
@@ -174,7 +210,8 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
     seq.selectScene(doc["active"] | 0);
     /* Freshly loaded is exactly what the card holds. */
     seq.clearDirty();
-    return SequenceLoad::Loaded;
 }
+
+} // namespace
 
 } // namespace crosspad

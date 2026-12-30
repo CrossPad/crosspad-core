@@ -48,6 +48,9 @@ public:
     bool requestOpen(const std::string& name) override;
     SongOpState openState() const override;
     SongOpenError openError() const override;
+    SongSaveState saveState() const override;
+    void setScenesSaveState(SongSaveState s) override;
+    bool songDeleted(uint32_t generation) const override;
     AudioSong& song() override;
     std::recursive_mutex& songMutex() override;
     void commit() override;

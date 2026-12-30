@@ -262,8 +262,7 @@ void SongEngine::Impl::endLiveFreeze(const char* error) {
         if (error) setStatus(BounceState::Failed, error);
         else {
             /* Saved at the stop: not while the song streams (worker()). */
-            saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-            saveReq_.store(true);
+            saveSoon();
             setStatus(BounceState::Done, "");
         }
     }

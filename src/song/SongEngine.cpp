@@ -230,7 +230,8 @@ void SongEngine::Impl::worker() {
             if (lists & kListClips)    doListClips();
             if (lists & kListElements) doListElements();
             if (lists & kListUses) {
-                doListUses();
+                bool listed = false;
+                doListUses(listed);
                 usesAnswered_.store(asked);
             }
             listGen_.fetch_add(1);
@@ -319,6 +320,9 @@ std::vector<std::string> SongEngine::projects() { return impl_->projects(); }
 bool SongEngine::requestOpen(const std::string& name) { return impl_->requestOpen(name); }
 SongOpState SongEngine::openState() const { return impl_->openState(); }
 SongOpenError SongEngine::openError() const { return impl_->openError(); }
+SongSaveState SongEngine::saveState() const { return impl_->saveState(); }
+void SongEngine::setScenesSaveState(SongSaveState s) { impl_->setScenesSaveState(s); }
+bool SongEngine::songDeleted(uint32_t generation) const { return impl_->songDeleted(generation); }
 AudioSong& SongEngine::song() { return impl_->song(); }
 std::recursive_mutex& SongEngine::songMutex() { return impl_->songMutex(); }
 void SongEngine::commit() { impl_->commit(); }

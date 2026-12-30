@@ -79,6 +79,9 @@ public:
     bool requestOpenElement(const std::string& r) override { return on() || in_.requestOpenElement(r); }
     SongOpState openState() const override;
     SongOpenError openError() const override;
+    SongSaveState saveState() const override { return on() ? SongSaveState::Saved : in_.saveState(); }
+    void setScenesSaveState(SongSaveState s) override { in_.setScenesSaveState(s); }
+    bool songDeleted(uint32_t generation) const override { return in_.songDeleted(generation); }
 
     // ── Work on the card: the CrossPad does it ──
     bool requestBakeElement() override { return on() ? asked() : in_.requestBakeElement(); }

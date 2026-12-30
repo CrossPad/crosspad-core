@@ -105,22 +105,24 @@ bool SongEngine::Impl::snapshotUnchanged(const std::string& dir) {
 /// element's, one yield after each. What is open is counted as it is in memory:
 /// its last edits may not be on the card yet.
 ///
-/// "" when all of them were read; else what was not, whose elements are not known.
-std::string SongEngine::Impl::doListUses() {
+/// The first song that could not be read, whose elements are not known; "" when
+/// all were. @p listed: the card named them all.
+std::string SongEngine::Impl::doListUses(bool& listed) {
+    listed = false;
     std::map<std::string, std::vector<ElementUse>> out;
     std::string unread;
     if (p.storageReady()) {
         const std::string root = p.songsRoot();
         const std::string library = root + "/" + AudioSong::elementsDir();
         std::vector<std::string> projects, elements;
-        const bool listed = fsx::listDir(root, [&](const std::string& name, bool isDir) {
+        const bool projectsListed = fsx::listDir(root, [&](const std::string& name, bool isDir) {
             if (isDir && name[0] != '.' && valid_name(name)) projects.push_back(name);
         });
         const bool libraryListed = fsx::listDir(library, [&](const std::string& name, bool isDir) {
             if (isDir && is_element_ref(std::string(AudioSong::elementsDir()) + "/" + name))
                 elements.push_back(std::string(AudioSong::elementsDir()) + "/" + name);
         });
-        if (!listed || (!libraryListed && !fsx::missing(library))) unread = "The card";
+        listed = projectsListed && (libraryListed || fsx::missing(library));
         std::sort(projects.begin(), projects.end());
         std::sort(elements.begin(), elements.end());
         AudioSong open;
@@ -260,8 +262,7 @@ SongOpState SongEngine::Impl::doBakeElement() {
             if (song_.name == copy.name) {
                 unfreeze(song_, stale);
                 rebuild();
-                saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-                saveReq_.store(true);
+                saveSoon();
             }
         }
         for (int t : stale)
@@ -932,7 +933,8 @@ SongOpState SongEngine::Impl::doDeleteElement() {
     /* The scan and the removal read the whole library: not under a song that streams. */
     if (play_.load() != Play::Idle) return fail({"The song is playing: stop it first."});
     const uint32_t asked = usesAsked_.load();
-    const std::string unread = doListUses();
+    bool listed = false;
+    const std::string unread = doListUses(listed);
     usesAnswered_.store(asked);
     listGen_.fetch_add(1);
     const std::vector<ElementUse> users = usesOf(ref);
@@ -950,8 +952,15 @@ SongOpState SongEngine::Impl::doDeleteElement() {
         }
         return fail(why);
     }
-    /* A song that cannot be read now may well play it when it can. */
-    if (!unread.empty()) return fail({unread + " cannot be read: it may use this element."});
+    if (!listed) return fail({"The card cannot be read: a song on it may use this element."});
+    /* A song that cannot be read now may well play it when it can: the player's
+     * to say, as one that never reads again must not keep every element. */
+    const std::string asking = ref + " " + unread;
+    if (!unread.empty() && deleteUnread_ != asking) {
+        deleteUnread_ = asking;
+        return fail({unread + " cannot be read: it may use this element.", "Delete it once more to go on all the same."});
+    }
+    deleteUnread_.clear();
     const std::string dir = std::string(p.songsRoot()) + "/" + ref;
     if (fsx::exists(dir) && !fsx::removeTree(dir, [this] { p.yieldIo(); }))
         return fail({"The card would not let go of the element."});

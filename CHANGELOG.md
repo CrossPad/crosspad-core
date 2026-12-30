@@ -6,6 +6,35 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.68.0 — 2026-12-30
+
+### Added
+
+- `ISongEngine::saveState()`: whether the open song and its scenes are on the
+  card -- `Saved`, `Waiting`, `Failing`, or `OtherSong` when the card holds
+  another song under the name -- for a screen to say.
+- `ISongEngine::openError()`: why the song asked for did not open. `openState()`
+  is then Ready again, with the song that stayed open.
+- `OwnFile` (`crosspad/platform/OwnFile.hpp`): what a file may hold and still be
+  its writer's own. `AudioSong::save()` and `SequenceStore::save()` take one and
+  leave any other file alone.
+
+### Changed
+
+- Opening another song while the open one cannot be saved fails once and says so;
+  the same request again, with nothing edited since, opens it without those edits.
+- `requestDeleteElement()` fails once when a song cannot be read and may use the
+  element; the same request again deletes it.
+
+### Fixed
+
+- A card that does not answer, a full card or no memory no longer costs a song,
+  its scenes, a kit, a take or an export that was good.
+- Scenes the card does not take are kept in memory when another song opens, and
+  written when it does. Every song has its own scenes up meanwhile.
+- A song renamed right after its scenes changed keeps the change, and a new song
+  under a deleted one's name starts without its scenes.
+
 ## 2.65.0 — 2026-12-23
 
 ### Added

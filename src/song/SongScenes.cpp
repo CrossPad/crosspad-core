@@ -12,6 +12,7 @@
 #include "../util/JsonFile.hpp"
 
 #include <cstdio>
+#include <utility>
 
 namespace crosspad {
 
@@ -54,39 +55,83 @@ void SongScenes::setCurrent(const std::string& path)
     shownFile_ = path;
 }
 
-/// The open song's scenes file; "" while no song is open.
-std::string SongScenes::wantedFile(const std::string& cardRoot, bool& hasSeqTrack)
+SongScenes::Wanted SongScenes::wanted(const std::string& cardRoot)
 {
-    hasSeqTrack = false;
+    Wanted out;
     ISongEngine* se = getPlatformServices().songEngine;
-    if (!se) return cardRoot + kLegacyFile;
-    if (se->openState() != SongOpState::Ready) return {};
+    if (!se) { out.path = cardRoot + kLegacyFile; return out; }
+    if (se->openState() != SongOpState::Ready) return out;
     std::lock_guard<std::recursive_mutex> l(se->songMutex());
     const AudioSong& song = se->song();
-    if (song.dir.empty()) return {};
-    hasSeqTrack = song.seqTracks() > 0;
-    return song.dir + "/" + SequenceStore::fileName();
+    if (song.dir.empty()) return out;
+    out.hasSeqTrack = song.seqTracks() > 0;
+    out.path = song.dir + "/" + SequenceStore::fileName();
+    out.generation = se->openGeneration();
+    return out;
 }
 
 bool SongScenes::save(const char* why)
 {
     if (current_.empty()) return false;
     if (live::cardReadOnly()) { seq_.clearDirty(); return true; }
-    /* Another card may hold a song of the same name: only the file these scenes
-     * were read from or saved as is written over. */
-    uint64_t there = 0;
-    const bool ok = fileMarkOf(current_, there) && (!there || there == mark_) &&
-                    SequenceStore::save(seq_, current_, &mark_);
-    if (ok) {
+    const uint32_t edits = seq_.editGeneration();
+    const SongSaveState was = saving_;
+    if (SequenceStore::save(seq_, current_, &own_)) {
         seq_.clearDirty();
+        if (seq_.editGeneration() != edits) seq_.markDirty();     // played while it was written
+        saving_ = SongSaveState::Saved;
+        saveAgain_.done();
         log(false, std::string("saved (") + why + "): " + current_);
-    } else {
-        /* Left dirty on purpose: the next sweep tries again, which is what
-         * makes a card reinserted after a write failure pick the take up. */
-        if (!saveFailed_) log(true, std::string("save failed (") + why + "): " + current_);
+        return true;
     }
-    saveFailed_ = !ok;
-    return ok;
+    /* Left dirty on purpose: a later sweep tries again, which is what makes a
+     * card reinserted after a write failure pick the take up. */
+    saving_ = own_.foreign() ? SongSaveState::OtherSong : SongSaveState::Failing;
+    saveAgain_.failed();
+    if (saving_ != was)
+        log(true, std::string(own_.foreign() ? "not this song's, left as it is (" : "save failed (") + why + "): " + current_);
+    return false;
+}
+
+/// The scenes that are up, kept in memory until the card takes them. False when
+/// there is no memory for them, or they changed meanwhile.
+bool SongScenes::park()
+{
+    if (parked_.size() >= kMaxParked) return false;
+    const uint32_t edits = seq_.editGeneration();
+    std::shared_ptr<const PackedScenes> scenes = SequenceStore::pack(seq_);
+    if (!scenes || seq_.editGeneration() != edits) return false;
+    log(true, current_ + ": kept in memory until the card takes them");
+    parked_.push_back({current_, std::move(scenes), own_});
+    seq_.clearDirty();
+    return true;
+}
+
+SongScenes::Landing SongScenes::land(Parked& parked)
+{
+    /* A file that was theirs and is gone is no place for them: the folder is
+     * another card's song, or one made anew under the name. */
+    std::string copy;
+    if (missing(folderOf(parked.path))) return Landing::OtherSong;
+    if (!newestCopy(parked.path, copy)) return Landing::Failed;
+    if (copy.empty() && parked.own.wasThere()) return Landing::OtherSong;
+    if (SequenceStore::savePacked(*parked.scenes, parked.path, &parked.own)) {
+        log(false, "saved at last: " + parked.path);
+        return Landing::Saved;
+    }
+    return parked.own.foreign() ? Landing::OtherSong : Landing::Failed;
+}
+
+void SongScenes::landParked(const std::string& cardRoot)
+{
+    if (parked_.empty() || !cardAnswers(cardRoot) || !parkedAgain_.due()) return;
+    parkedFailing_ = false;
+    for (size_t i = parked_.size(); i-- > 0;) {
+        const Landing end = land(parked_[i]);
+        if (end == Landing::Saved) parked_.erase(parked_.begin() + (long)i);
+        parkedFailing_ = parkedFailing_ || end == Landing::Failed;
+    }
+    if (parked_.empty()) parkedAgain_.done(); else parkedAgain_.failed();
 }
 
 /// A song without scenes of its own: a take played before any song was open
@@ -117,6 +162,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
         warned_ = legacy;
         if (!current_.empty()) { seq_.resetScenes(); seq_.clearDirty(); }
         setCurrent("");
+        saving_ = SongSaveState::Failing;
         return;
     }
     if (played) {
@@ -150,27 +196,58 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
     }
 }
 
-/// The open song changed (or its scenes were never read): the last one's
-/// changes land in its folder -- unless that went with a delete or a rename --
-/// and this one's scenes come in.
-void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, bool hasSeqTrack)
+/// Whether the scenes that are up may go: they are on the card or parked, or
+/// their song was deleted.
+bool SongScenes::leaveCurrent()
+{
+    if (current_.empty() || !seq_.dirty()) return true;
+    ISongEngine* se = getPlatformServices().songEngine;
+    if (se && se->songDeleted(generation_)) return true;
+    if (!missing(folderOf(current_)) && save("song change")) return !seq_.dirty();
+    if (!park()) return false;
+    parkedFailing_ = parkedFailing_ || saving_ == SongSaveState::Failing;
+    parkedAgain_.done();
+    return true;
+}
+
+/// Scenes parked for @p path are newer than its file, when that is theirs: they
+/// come in for it. False when the file is what there is to read.
+bool SongScenes::bringParked(const std::string& path)
+{
+    for (size_t i = parked_.size(); i-- > 0;) {
+        if (parked_[i].path != path) continue;
+        const Landing end = land(parked_[i]);
+        if (end == Landing::OtherSong) continue;
+        const bool up = end == Landing::Failed;
+        if (up) {
+            SequenceStore::openPacked(seq_, *parked_[i].scenes);
+            own_ = std::move(parked_[i].own);
+            seq_.markDirty();
+            saving_ = SongSaveState::Failing;
+            setCurrent(path);
+            log(false, path + ": its scenes were still in memory");
+        }
+        parked_.erase(parked_.begin() + (long)i);
+        return up;
+    }
+    return false;
+}
+
+/// The open song changed, was opened again, or its scenes were never read: the
+/// last one's changes land in its folder, or are parked, and this one's come in.
+void SongScenes::switchTo(const std::string& cardRoot, const Wanted& want)
 {
     /* Without a card nothing is there, and none of it is known to be gone. */
-    if (!cardAnswers(cardRoot)) return;
-    /* Not saved, they stay up and the sweep tries again: this song's scenes
-     * would take the place of the only copy. Asked for once more, the song gets
-     * its own whatever the card says: it may never take a file again. */
-    if (!current_.empty() && seq_.dirty() && !missing(folderOf(current_)) && !save("song change")) {
-        ISongEngine* se = getPlatformServices().songEngine;
-        const uint32_t gen = se ? se->openGeneration() : 0;
-        if (heldFor_ != path) { heldFor_ = path; heldGen_ = gen; }
-        if (gen == heldGen_) return;
-        log(true, current_ + ": its last edits are given up");
-    }
-    heldFor_.clear();
-    uint64_t mark = 0;
-    const SequenceLoad got = fileMarkOf(path, mark) ? SequenceStore::open(seq_, path) : SequenceLoad::Unreadable;
-    mark_ = mark;
+    if (!cardAnswers(cardRoot) || !leaveCurrent()) return;
+    const std::string& path = want.path;
+    reread_.store(false, std::memory_order_relaxed);
+    generation_ = want.generation;
+    saving_ = SongSaveState::Saved;
+    saveAgain_.done();
+    if (bringParked(path)) return;
+    SequenceLoad got = readOwn(path, own_) ? SequenceStore::open(seq_, path) : SequenceLoad::Unreadable;
+    /* Nothing there, of a card that has gone meanwhile, says nothing. */
+    if (got == SequenceLoad::Absent && (own_.wasThere() || !cardAnswers(cardRoot))) got = SequenceLoad::Unreadable;
     switch (got) {
     case SequenceLoad::Loaded:
         setCurrent(path);
@@ -186,31 +263,47 @@ void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, 
         warned_ = path;
         seq_.resetScenes();
         setCurrent("");
+        saving_ = SongSaveState::Failing;          // what is played meanwhile is not kept
         return;
     case SequenceLoad::Absent:
-        if (!mark && cardAnswers(cardRoot)) adopt(cardRoot, path, hasSeqTrack);
+        adopt(cardRoot, path, want.hasSeqTrack);
         return;
     }
 }
 
 void SongScenes::sweep(const std::string& cardRoot)
 {
-    bool hasSeqTrack = false;
-    const std::string want = wantedFile(cardRoot, hasSeqTrack);
+    pass(cardRoot);
+    if (ISongEngine* se = getPlatformServices().songEngine)
+        se->setScenesSaveState(saving_ != SongSaveState::Saved ? saving_
+                             : parkedFailing_ && !parked_.empty() ? SongSaveState::Failing : SongSaveState::Saved);
+}
+
+void SongScenes::pass(const std::string& cardRoot)
+{
+    ISongEngine* song = getPlatformServices().songEngine;
+    const bool bouncing = song && song->bounceStatus().state == BounceState::Running;
+    const bool playing = song && song->playing();
+    if (!bouncing && !playing) landParked(cardRoot);
+
+    const Wanted want = wanted(cardRoot);
+    if (!want.path.empty() && !current_.empty() && want.path != current_ && want.generation &&
+        want.generation == generation_) {
+        /* The same open under another path: the song was renamed, and its file
+         * and what is not saved yet went with it. */
+        setCurrent(want.path);
+    }
     /* Another song's scenes come in only while nothing plays them: a swap
      * under a running pattern would cut it mid-bar, and one under a take
      * would split it between two songs. */
-    if (!want.empty() && want != current_) {
-        if (seq_.state() == SequencerState::Idle) switchTo(cardRoot, want, hasSeqTrack);
+    if (!want.path.empty() && (want.path != current_ || want.generation != generation_)) {
+        if (seq_.state() == SequencerState::Idle) switchTo(cardRoot, want);
         return;
     }
     if (current_.empty()) return;
     if (reread_.exchange(false, std::memory_order_acquire)) {
-        uint64_t mark = 0;
-        const SequenceLoad got = fileMarkOf(current_, mark) ? SequenceStore::open(seq_, current_) : SequenceLoad::Unreadable;
-        mark_ = mark;
-        switch (got) {
-        case SequenceLoad::Loaded: seq_.clearDirty(); return;
+        switch (readOwn(current_, own_) ? SequenceStore::open(seq_, current_) : SequenceLoad::Unreadable) {
+        case SequenceLoad::Loaded: saving_ = SongSaveState::Saved; return;
         /* The file is somebody else's newer one: what is up here is not saved
          * over it. Read as another song's is, until it reads. */
         case SequenceLoad::Unreadable: setCurrent(""); return;
@@ -218,6 +311,7 @@ void SongScenes::sweep(const std::string& cardRoot)
         }
     }
 
+    if (song && song->songDeleted(generation_)) return;      // nothing goes back into its folder
     const bool forced = saveNow_.exchange(false, std::memory_order_acquire);
     if (!forced && !seq_.dirty()) return;
     /* Never mid-take: the pattern is still growing, and the file would be a
@@ -226,17 +320,22 @@ void SongScenes::sweep(const std::string& cardRoot)
     if (seq_.isRecording()) { seq_.markDirty(); return; }
     /* Nor mid-bounce: the take needs every write the card can do, and it
      * dirties the scenes itself (selectScene). It lands after. */
-    ISongEngine* song = getPlatformServices().songEngine;
-    if (song && song->bounceStatus().state == BounceState::Running) { seq_.markDirty(); return; }
+    if (bouncing) { seq_.markDirty(); return; }
     /* Nor while the song streams: a write there was followed by reads of the
      * song's own ring of 0.7 s, the card busy after it (SD_TRACE slow_wr=
      * seq_store, hil_track_transitions edit, 2026-10-28). It lands at the
      * stop, as the song's own save does. */
-    if (song && song->playing()) {
+    if (playing) {
         seq_.markDirty();
         if (forced) saveNow_.store(true, std::memory_order_release);
         return;
     }
+    if (!live::cardReadOnly() && !cardAnswers(cardRoot)) {
+        saving_ = SongSaveState::Failing;
+        seq_.markDirty();
+        return;
+    }
+    if (!forced && !saveAgain_.due()) return;
 
     save(forced ? "requested" : "dirty");
 }

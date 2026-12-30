@@ -105,13 +105,15 @@ TEST_CASE("json file: the .tmp a cut left is the file until the next one is in",
     }
     SECTION("whole: the next save replaces it") {
         spit(path + ".tmp", "{\"v\":2}");
-        uint64_t mark = 0, read = 0;
-        REQUIRE(writeJsonFile(doc, path, &mark));
+        OwnFile own;
+        uint64_t read = 0;
+        REQUIRE(readOwn(path, own));
+        REQUIRE(writeJsonFile(doc, path, &own));
         CHECK(slurp(path) == "{\"v\":3}");
         CHECK_FALSE(fs::exists(path + ".tmp"));
         CHECK_FALSE(fs::exists(path + ".bak"));
         REQUIRE(fileMarkOf(path, read));
-        CHECK(read == mark);
+        CHECK(own.knows(read));
     }
     SECTION("cut short: the .bak is the file, and stays when the save fails") {
         spit(path + ".tmp", "{\"v\":");

@@ -72,8 +72,10 @@ constexpr uint32_t kPassedStrikeMs   = 120;
 /// A commit is saved once nothing has been committed for this long: a fader
 /// turned is dozens of commits, and each one a card write under playback.
 constexpr uint32_t kSaveDelayMs      = 400;
-/// A song the card would not take is tried again this much later.
+/// A song the card would not take is tried again this much later, twice as long
+/// each time a card that is in refuses it.
 constexpr uint32_t kSaveRetryMs      = 5000;
+constexpr uint32_t kSaveRetryMostMs  = 60000;
 /// A playing track's read-ahead (ClipReader::setAhead()): four chunks of the
 /// card at a time, in whole sectors.
 constexpr uint32_t kAheadBytes       = 16384;
@@ -629,6 +631,13 @@ struct SongEngine::Impl {
     std::string contextWhy();
     SongOpState openState() const { return openState_.load(); }
     SongOpenError openError() const { return openError_.load(); }
+    SongSaveState saveState() const {
+        for (const SongSaveState s : {songSaving_.load(), scenesSaving_.load()})
+            if (s != SongSaveState::Saved) return s;
+        return saveReq_.load() || seq_.dirty() ? SongSaveState::Waiting : SongSaveState::Saved;
+    }
+    void setScenesSaveState(SongSaveState s) { scenesSaving_.store(s); }
+    bool songDeleted(uint32_t generation) const { return generation && generation == deletedGen_.load(); }
     bool requestRename(const std::string& name);
     bool requestDelete();
     bool requestTempo(float bpm);
@@ -811,7 +820,7 @@ private:
     void doListProjects();
     void doListClips();
     void doListElements();
-    std::string doListUses();
+    std::string doListUses(bool& listed);
     /// @p remember: @p name is the project to open at the next boot (an
     /// element is not).
     SongOpState doOpen(const std::string& name, bool remember = true);
@@ -981,6 +990,12 @@ private:
     SongOpState doExportWav();
     SongOpState doImport();
     bool doSave();
+    /// song_ changed: written once nothing has for kSaveDelayMs. Any thread.
+    void saveSoon() {
+        changeGen_.fetch_add(1);
+        saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
+        saveReq_.store(true);
+    }
     /// The sequencer's scenes, as SeqFreezeKey.hpp asks for them.
     SceneLookup scenes() const;
     /// song_end_bars(), seq_freeze_range() and seq_freeze_key() over the sequencer's scenes.
@@ -1106,9 +1121,14 @@ private:
     bool        openRemember_ = true;             // under songMutex_, with openName_
     std::atomic<bool> openReq_{false}, saveReq_{false}, playReq_{false};
     std::atomic<int64_t> saveAtUs_{0};            // a committed song is saved from then on
-    bool saveFailed_ = false;                     // worker: the last save did not reach the card
-    uint64_t savedMark_ = 0;                      // worker: what song_'s file held when read or written last (fileMarkOf())
-    std::string refusedFor_;                      // worker: the song not opened because song_ could not be saved
+    std::atomic<uint32_t> changeGen_{0};          // moves with every change of song_ that is to be saved
+    std::atomic<SongSaveState> songSaving_{SongSaveState::Saved};     // worker: how the last save of song_ went
+    std::atomic<SongSaveState> scenesSaving_{SongSaveState::Saved};   // SongScenes': setScenesSaveState()
+    uint32_t saveRetryMs_ = kSaveRetryMs;         // worker
+    OwnFile ownSong_;                             // worker: what song_'s file may hold
+    std::string refusedFor_;                      // worker: the song not opened because song_ could not be saved,
+    uint32_t refusedGen_ = 0;                     // and changeGen_ then
+    std::string deleteUnread_;                    // worker: the element not deleted, and the song that could not be read
     std::atomic<SongOpenError> openError_{SongOpenError::None};
     std::atomic<SongOpState> openState_{SongOpState::Idle};
     std::atomic<uint32_t> playFrom_{0};
@@ -1257,6 +1277,7 @@ private:
     std::atomic<uint8_t>  listReq_{0};
     std::atomic<uint32_t> listGen_{0};
     std::atomic<uint32_t> openGen_{0};    ///< openGeneration(): a song read in by doOpen()
+    std::atomic<uint32_t> deletedGen_{0}; ///< the openGen_ of the song deleted last
     std::vector<std::string> projects_;
     std::vector<ClipInfo>    clips_;
     std::vector<ElementInfo> elements_;

@@ -70,7 +70,7 @@ inline uint64_t fileMark(uint64_t mark, const uint8_t* s, size_t n) {
 /// closeWritten() reports.
 struct JsonFileWriter {
     FILE* f;
-    uint64_t mark = kFileMarkStart;   ///< of what was written: fileMarkOf()
+    uint64_t mark = kFileMarkStart;   ///< of what was written: OwnFile
     size_t write(uint8_t c) { mark = fileMark(mark, &c, 1); return fputc((int)c, f) == EOF ? 0u : 1u; }
     size_t write(const uint8_t* s, size_t n) { mark = fileMark(mark, s, n); return fwrite(s, 1, n, f); }
 };

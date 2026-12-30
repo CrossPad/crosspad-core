@@ -28,7 +28,17 @@ enum class BounceState : uint8_t {
 enum class SongOpenError : uint8_t {
     None,
     NotRead,        ///< the card or that song could not be read
-    OpenNotSaved,   ///< the open song's last edits are not on the card; the same request again goes on without them
+    OpenNotSaved,   ///< the open song's last edits are not on the card; the same request again, with nothing
+                    ///< edited since, goes on without them
+};
+
+/// Whether the open song's changes, its scenes' too, are on the card.
+enum class SongSaveState : uint8_t {
+    Saved,
+    Waiting,        ///< written when its turn comes: a moment after the last change, or when the song stops
+    Failing,        ///< the card did not take them: no card, a full one, an error. They are tried again
+    OtherSong,      ///< the card holds another song under this name -- another card, or a computer wrote it --
+                    ///< and it is left as it is. Written once this song is back; opening the name shows the card's
 };
 
 /// Where opening a project is.
@@ -184,6 +194,12 @@ public:
     /// open: openError() says so. Failed only with none open.
     virtual SongOpState openState() const = 0;
     virtual SongOpenError openError() const { return SongOpenError::None; }
+    /// For a screen to say when what the player did is not on the card.
+    virtual SongSaveState saveState() const { return SongSaveState::Saved; }
+    /// SongScenes': how writing the scenes goes, for saveState().
+    virtual void setScenesSaveState(SongSaveState s) { (void)s; }
+    /// The song opened as @p generation (openGeneration()) was deleted.
+    virtual bool songDeleted(uint32_t generation) const { (void)generation; return false; }
     /// Open the element at @p ref (".elements/E%08X") as the song, creating its
     /// folder when missing. Not remembered as the project to open at boot: a
     /// restart inside an element opens the song it was reached from.
@@ -289,7 +305,9 @@ public:
     /// Take the element @p ref off the card, its folder and all. An edit, with a
     /// fresh reading of who uses it: Failed while anything does, editReport()
     /// saying how many and naming them (a project by its name, an element by its
-    /// title), and for the element that is open. Refused while a song plays.
+    /// title), and for the element that is open. Failed once, naming it, when a
+    /// song cannot be read and so may use it: the same request again goes on.
+    /// Refused while a song plays.
     virtual bool requestDeleteElement(const std::string& ref) { (void)ref; return false; }
     /// What element block @p clip of @p track plays now against its element's
     /// current version at the song's tempo, as of the last relink pass -- the
