@@ -27,11 +27,7 @@ void RGBCallbackManager::triggerAllCallbacks() {
     }
 
     for (const auto& pair : callbacksCopy) {
-        try {
-            pair.second();
-        } catch (...) {
-            printf("RGBCallbackManager: Error in callback '%s'\n", pair.first.c_str());
-        }
+        pair.second();
     }
 }
 
@@ -48,11 +44,7 @@ void RGBCallbackManager::triggerCallback(const std::string& name) {
     }
 
     if (found) {
-        try {
-            callback();
-        } catch (...) {
-            printf("RGBCallbackManager: Error in callback '%s'\n", name.c_str());
-        }
+        callback();
     }
 }
 

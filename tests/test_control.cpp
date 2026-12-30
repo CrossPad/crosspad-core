@@ -280,6 +280,22 @@ TEST_CASE("control: wave coverage lists the layers the cache lacks", "[control]"
     CHECK(std::string(st.missing) == "0:0,0:2,3:0,5:0");
 }
 
+TEST_CASE("control: wave coverage looks for a sample named with .. where the kit loads it", "[control]") {
+    FakeKitManager mgr;
+    mgr.kits.resize(1);
+    KitInfo& kit = mgr.kits[0];
+    kit.path = "/sdcard/kits/Drums/kit.json";
+    kit.pads[0].samples.push_back(SampleSlot(1, "SAMPLES/../kick.wav"));
+    kit.pads[1].samples.push_back(SampleSlot(1, "../../snare.wav"));
+    mgr.current = 0;
+    KitManagerScope scope(&mgr);
+    g_cached = {"/sdcard/kits/Drums/kick.wav", "/sdcard/kits/Drums/SAMPLES/snare.wav"};
+
+    WaveStatus st;
+    readWaveCoverage(st, inCache);
+    CHECK(st.cached == 2);
+}
+
 TEST_CASE("control: wave coverage without a kit, and the loader counters", "[control]") {
     KitManagerScope scope(nullptr);
     WaveStatus st;
