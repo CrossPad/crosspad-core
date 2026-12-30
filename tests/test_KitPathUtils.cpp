@@ -34,6 +34,13 @@ TEST_CASE("kit paths: a kit.json cannot name a sample outside the kit's folder",
     CHECK(at("SAMPLES/./..//../1.wav") == kit + "1.wav");
     CHECK(at("..\\..\\1.wav") == kit + "1.wav");             // a separator where the simulator runs on Windows
     CHECK(at("..") == kit);
+    // Which of the two separates depends on the system that opens the path: a
+    // name mixing them must not climb under either reading.
+    CHECK(at("a\\b/../../1.wav") == kit + "1.wav");
+    CHECK(at("a/b\\..\\..\\1.wav") == kit + "1.wav");
+    CHECK(at("a\\b/../1.wav") == kit + "a/1.wav");
+    CHECK(at("/a\\b/../../../1.wav") == "/1.wav");
+    CHECK(at("SAMPLES/../own.wav") == kit + "own.wav");
     CHECK(at("/../../etc/1.wav") == "/etc/1.wav");           // from the card's root: not above the card
 
     // What a pad with fx would write goes the same way.
@@ -45,7 +52,7 @@ TEST_CASE("kit paths: dots in a name are a name", "[kit][untrusted]") {
     setKitPathFsPrefix("/nowhere");
     const std::string kit = "/crosspad/kits/A/";
     for (const char* sample : {"kick..wav", "..kick.wav", "kick...wav", "a..b/1.wav", "..a/1.wav", "a../1.wav", ".../1.wav",
-                               "SAMPLES/../own.wav", "./1.wav"}) {
+                               "./1.wav", "a//1.wav", "a\\b.wav", "a\\b/1.wav", "a\\..b.wav"}) {
         INFO(sample);
         CHECK(resolveKitSamplePath(kit + "kit.json", sample) == kit + sample);
     }

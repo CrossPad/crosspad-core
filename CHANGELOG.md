@@ -12,7 +12,9 @@ are described in their `chore: X.Y.Z` commits.
 
 - A `kit.json` could name a sample outside its kit's folder with `..`, and a
   pad with pitch or a filter then had its rendered copy written there too.
-  `resolveKitSamplePath()` now looks for such a sample inside the kit. On the
+  `resolveKitSamplePath()` now resolves the `..` itself, taking both `/` and
+  `\` as separators, and looks for the sample inside the kit; a name without a
+  `..` segment is passed on unchanged. On the
   CrossPad itself such a path never opened (FAT there has no `..`); a program
   that opens kits on a computer followed it. The tidy after a rate conversion
   still keeps a file that another kit names this way.

@@ -8,6 +8,7 @@
 #include "crosspad/platform/IFileSystem.hpp"
 #include "crosspad/sampler/SampleStore.hpp"
 #include "KitJsonParser.hpp"
+#include "KitSampleRef.hpp"
 #include "../util/JsonStdio.hpp"
 
 #include <algorithm>
@@ -553,11 +554,10 @@ bool KitRateConverter::planKit() {
             bool known = false;
             for (const FileJob& f : files_) known = known || sameName(name(f.src), src);
             if (known) continue;
-            // The kit's own only when plainly in its folder: "../../x.wav"
-            // begins with the folder as text and is not in it, and a spelling
-            // with "." is not a file the tidy may remove.
+            // The kit's own only when plainly in its folder and named so: a
+            // spelling with "." or ".." is not a file the tidy may remove.
             FileJob f;
-            f.inside = isPlain(src) && isUnder(src, kitDirFs_);
+            f.inside = isPlain(src) && isUnder(src, kitDirFs_) && sampleRefInKit(slot.sample) == slot.sample;
             if (f.inside) {
                 if (!join(rel, folder, src + std::strlen(kitDirFs_) + 1)) continue;
             } else {
