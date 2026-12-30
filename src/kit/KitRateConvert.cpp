@@ -8,6 +8,7 @@
 #include "crosspad/platform/IFileSystem.hpp"
 #include "crosspad/sampler/SampleStore.hpp"
 #include "KitJsonParser.hpp"
+#include "KitSampleRef.hpp"
 #include "../util/JsonStdio.hpp"
 
 #include <algorithm>
@@ -555,11 +556,10 @@ bool KitRateConverter::planKit() {
             bool known = false;
             for (const FileJob& f : files_) known = known || sameName(name(f.src), src);
             if (known) continue;
-            // The kit's own only when plainly in its folder: "../../x.wav"
-            // begins with the folder as text and is not in it, and a spelling
-            // with "." is not a file the tidy may remove.
+            // The kit's own only when plainly in its folder and named so: a
+            // spelling with "." or ".." is not a file the tidy may remove.
             FileJob f;
-            f.inside = isPlain(src) && isUnder(src, kitDirFs_);
+            f.inside = isPlain(src) && isUnder(src, kitDirFs_) && sampleRefInKit(slot.sample) == slot.sample;
             if (f.inside) {
                 if (!join(rel, folder, src + std::strlen(kitDirFs_) + 1)) continue;
             } else {
@@ -1068,6 +1068,16 @@ KitTidyResult tidyKit(IKitConvertHost& host, const std::string& kitJsonPath,
             normalize(p);
             named += p;
             named += '\n';
+            /* The loader keeps a ".." inside the kit; whoever wrote the kit
+             * meant the file outside, which is not this tidy's to remove. */
+            if (sample[0] == '/') return;
+            const std::string dir = std::string(otherFs).substr(0, std::string(otherFs).rfind('/') + 1);
+            for (const char* sub : {"", "SAMPLES/"}) {
+                if (!withSuffix(p, (dir + sub).c_str(), sample.c_str())) { doubt = true; return; }
+                normalize(p);
+                named += p;
+                named += '\n';
+            }
         };
         for (const Pad& pad : kit->pads)
             for (const SampleSlot& slot : pad.samples) if (!slot.sample.empty()) add(slot.sample);

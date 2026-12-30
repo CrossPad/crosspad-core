@@ -2,6 +2,7 @@
 #include "crosspad/live/ReadOnly.hpp"
 #include <crosspad/kit/PortableKitLoader.hpp>
 #include <new>
+#include <crosspad/util/HeapRoom.hpp>
 #include <crosspad/kit/KitPathUtils.hpp>
 #include <crosspad/kit/KitSaved.hpp>
 #include <crosspad/platform/IFileSystem.hpp>
@@ -27,11 +28,24 @@ static bool isDir(const std::string& path) {
     return getFileSystem().isDir(path.c_str());
 }
 
+/// heapHasRoom(), and a line when there is none: kits are left out then.
+static bool scanRoom(size_t bytes) {
+    if (heapHasRoom(bytes)) return true;
+    std::printf("PortableKitLoader: no memory for %u B, the kit list is short\n", static_cast<unsigned>(bytes));
+    return false;
+}
+
 /// The folders in a directory, hidden ones ('.') left out. Read whole before
 /// the caller recurses, so a deep tree holds one directory open.
 static bool listSubdirs(const std::string& path, std::vector<std::string>& out) {
+    bool room = true;
     return getFileSystem().forEach(path, [&](const char* name, bool dir) {
-        if (dir && name[0] != '.') out.emplace_back(name);
+        if (!room || !dir || name[0] == '.') return;
+        // Asked for every name: a long one is a block of its own. They all move
+        // into a list twice the size when theirs is full.
+        const bool grows = out.size() == out.capacity();
+        room = scanRoom(grows ? 2 * (out.size() + 1) * sizeof(std::string) : 0);
+        if (room) out.emplace_back(name);
     });
 }
 
@@ -76,39 +90,30 @@ void PortableKitLoader::scanKitFolders(const std::vector<std::string>& rootDirs)
     // old one held: 88 kits wanted 64 and 128 kB at once, which under the
     // boot's update check threw and stopped the list at 64 kits. Short of one
     // block that size the spare goes first, then whole kits, and what is left
-    // out is said.
+    // out is said. Every step asks the heap first (HeapRoom.hpp): a short kit
+    // list is a bad boot, no boot is worse.
     std::vector<KitInfo>().swap(kits_);   // the old block back before the new one is asked for
     currentKitId_ = -1;
-    try {
-        std::string found;   // every kit's JSON on the card, NUL-separated
-        size_t count = 0;
-        // Each root is logical ("/crosspad/kits"); add the mount prefix for POSIX.
-        // A folder that is not on the card has no kits.
-        for (const std::string& rootDir : rootDirs) findKitJsons(toFsPath(rootDir), found, count);
-        size_t room = count + kSpareKits;
-        for (;;) {
-            try {
-                kits_.reserve(room);
-                break;
-            } catch (const std::bad_alloc&) {
-                room = room > count ? count : room / 2;
-            }
-        }
-        for (size_t at = 0; at < found.size() && kits_.size() < kits_.capacity();) {
-            const std::string jsonPath = found.c_str() + at;
-            at += jsonPath.size() + 1;
-            KitInfo kit;
-            kit.path = toLogicalPath(jsonPath);
-            if (!isKitKnown(kit.path) && readKitJson(jsonPath, kit, false)) kits_.push_back(std::move(kit));
-        }
-        if (kits_.capacity() < count) {
-            std::printf("PortableKitLoader: no memory for the whole kit list: %u of %u kits listed\n",
-                        static_cast<unsigned>(kits_.size()), static_cast<unsigned>(count));
-        }
-    } catch (const std::bad_alloc&) {
-        // Keep what was found. A short kit list is a bad boot; no boot is worse.
-        std::printf("PortableKitLoader: kit scan stopped by bad_alloc at %u kits\n",
-                    static_cast<unsigned>(kits_.size()));
+    std::string found;   // every kit's JSON on the card, NUL-separated
+    size_t count = 0;
+    // Each root is logical ("/crosspad/kits"); add the mount prefix for POSIX.
+    // A folder that is not on the card has no kits.
+    for (const std::string& rootDir : rootDirs) findKitJsons(toFsPath(rootDir), found, count);
+    size_t room = count + kSpareKits;
+    while (room && !heapHasRoom(room * sizeof(KitInfo))) room = room > count ? count : room / 2;
+    kits_.reserve(room);
+    bool whole = kits_.capacity() >= count;
+    for (size_t at = 0; at < found.size() && kits_.size() < kits_.capacity();) {
+        if (!heapHasRoom(0)) { whole = false; break; }
+        const std::string jsonPath = found.c_str() + at;
+        at += jsonPath.size() + 1;
+        KitInfo kit;
+        kit.path = toLogicalPath(jsonPath);
+        if (!isKitKnown(kit.path) && readKitJson(jsonPath, kit, false)) kits_.push_back(std::move(kit));
+    }
+    if (!whole) {
+        std::printf("PortableKitLoader: no memory for the whole kit list: %u of %u kits listed\n",
+                    static_cast<unsigned>(kits_.size()), static_cast<unsigned>(count));
     }
 }
 
@@ -348,6 +353,7 @@ void PortableKitLoader::findKitJsons(const std::string& dirPath, std::string& fo
     if (!listSubdirs(dirPath, names)) return;
 
     for (const std::string& name : names) {
+        if (!scanRoom(0)) return;
         std::string entryPath = dirPath + "/" + name;
 
         std::string kitJsonPath = entryPath + "/kit.json";
@@ -367,6 +373,8 @@ void PortableKitLoader::findKitJsons(const std::string& dirPath, std::string& fo
         }
 
         if (!jsonPath.empty()) {
+            const size_t grown = found.size() + jsonPath.size() + 1;
+            if (grown > found.capacity() && !scanRoom(2 * grown)) return;
             found += jsonPath;
             found += '\0';
             ++count;
@@ -397,6 +405,11 @@ bool PortableKitLoader::readKitJson(const std::string& path, KitInfo& kit,
         printf("KitLoader: %s: %s\n", path.c_str(), err.c_str());
         return false;
     }
+
+    /* A card can hold any kit.json, one with 64 kB in each of its texts too.
+     * The document takes it without a throw, the KitInfo's strings do not, and
+     * the scan reads it at every boot: such a kit is left out of the list. */
+    if (!parsePads && !scanRoom(2 * measureJson(doc))) return false;
 
     // Not kit.path: the caller sets that to the logical path.
     kit_parse_metadata(kit, doc);

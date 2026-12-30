@@ -9,6 +9,7 @@
 #include "crosspad/live/ReadOnly.hpp"
 #include "crosspad/live/StateFeed.hpp"
 #include "crosspad/platform/PlatformServices.hpp"
+#include "crosspad/util/HeapRoom.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -136,4 +137,86 @@ TEST_CASE("a kit's unsaved edits are written for a computer, and it stays unsave
     CHECK(fs::exists(card.root + "/copy.json"));
     REQUIRE(loader.readKitCopy(crosspad::live::kDraft, draft));
     CHECK(draft.name == "edited");
+}
+
+namespace {
+std::size_t gLargestBlock = 0;   // the biggest block the scan is told the heap has
+struct SmallHeap {
+    explicit SmallHeap(std::size_t largest)
+    {
+        gLargestBlock = largest;
+        crosspad::heapRoomForTest() = [](std::size_t bytes) { return bytes <= gLargestBlock; };
+    }
+    ~SmallHeap() { crosspad::heapRoomForTest() = nullptr; }
+};
+} // namespace
+
+TEST_CASE("a kit scan short of memory lists the kits there is room for", "[kit]")
+{
+    Card card("kitroom_small_heap");
+    constexpr int kOnCard = 10;
+    for (int i = 0; i < kOnCard; ++i) card.kit("K" + std::to_string(i));
+    PortableKitLoader loader(card.root);
+    {
+        // No room for the spare ones: every kit is still there.
+        SmallHeap heap(kOnCard * sizeof(crosspad::KitInfo));
+        loader.scanKits(kKits);
+        CHECK(loader.getKitCount() == kOnCard);
+    }
+    {
+        // Ten do not fit, five do.
+        SmallHeap heap(6 * sizeof(crosspad::KitInfo));
+        loader.scanKits(kKits);
+        CHECK(loader.getKitCount() == kOnCard / 2);
+    }
+    {
+        SmallHeap heap(64);   // not even the folder's names
+        loader.scanKits(kKits);
+        CHECK(loader.getKitCount() == 0);
+    }
+    loader.scanKits(kKits);   // the next scan, with memory again
+    CHECK(loader.getKitCount() == kOnCard);
+}
+
+TEST_CASE("a kit.json with more text than there is memory is left out, the others are listed", "[kit]")
+{
+    Card card("kitroom_long_text");
+    card.kit("A");
+    card.kit("B");
+    const std::string big = card.kit("BIG");
+    std::ofstream(card.root + big) << "{\"name\":\"BIG\",\"description\":\"" << std::string(60000, 'x')
+                                   << "\",\"pads\":[]}";
+    PortableKitLoader loader(card.root);
+    {
+        SmallHeap heap(100000);
+        loader.scanKits(kKits);
+        CHECK(loader.getKitCount() == 2);
+        CHECK(loader.findKitIdByPath(big) == -1);
+        CHECK(loader.addKit(big) == -1);
+    }
+    loader.scanKits(kKits);
+    CHECK(loader.getKitCount() == 3);
+}
+
+TEST_CASE("a kit scan asks for memory before every folder name it keeps", "[kit]")
+{
+    Card card("kitroom_folder_names");
+    constexpr int kFolders = 40;   // without a kit: names are all there is to keep
+    for (int i = 0; i < kFolders; ++i)
+        std::filesystem::create_directories(card.root + kKits + "/" + std::string(100, 'n') + std::to_string(i));
+    static int asked;
+    asked = 0;
+    crosspad::heapRoomForTest() = [](std::size_t) { ++asked; return true; };
+    PortableKitLoader loader(card.root);
+    loader.scanKits(kKits);
+    crosspad::heapRoomForTest() = nullptr;
+    // Once for the name (a long one is a block of its own), once on the way into the folder.
+    CHECK(asked >= 2 * kFolders);
+}
+
+TEST_CASE("heapHasRoom asks the heap", "[heap]")
+{
+    CHECK(crosspad::heapHasRoom(0));
+    CHECK(crosspad::heapHasRoom(64 * 1024));
+    CHECK_FALSE(crosspad::heapHasRoom(static_cast<std::size_t>(-1) / 4));
 }
