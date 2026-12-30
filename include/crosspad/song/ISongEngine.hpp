@@ -39,6 +39,7 @@ enum class SongSaveState : uint8_t {
     Failing,        ///< the card did not take them: no card, a full one, an error. They are tried again
     OtherSong,      ///< the card holds another song under this name -- another card, or a computer wrote it --
                     ///< and it is left as it is. Written once this song is back; opening the name shows the card's
+    ScenesNotRead,  ///< its scenes cannot be read: none are up, and what is played is not kept
 };
 
 /// Where opening a project is.
@@ -282,8 +283,8 @@ public:
     virtual bool usesPending() const { return false; }
     /// usesOf() for every element the last requestUses() found played.
     virtual ElementUses usesIndex() { return {}; }
-    /// The sequencer holds no scene edit its store has not written yet: the open
-    /// song's sequences.json is what its scenes are.
+    /// No scene edit waits to be written, of the open song or of one left while
+    /// the card did not take it: their sequences.json are what their scenes are.
     virtual bool scenesSaved() const { return true; }
     /// Copy each of @p forks to a new element of the library, under its title:
     /// its folder less its snapshot and what is made again from it as it is

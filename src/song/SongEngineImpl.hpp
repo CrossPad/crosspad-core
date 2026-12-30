@@ -609,7 +609,7 @@ struct SongEngine::Impl {
     bool snapshotPending(const std::string& ref);
     bool usesPending() const { return (int32_t)(usesAsked_.load() - usesAnswered_.load()) > 0; }
     ElementUses usesIndex();
-    bool scenesSaved() const { return !seq_.dirty(); }
+    bool scenesSaved() const { return !seq_.dirty() && scenesSaving_.load() != SongSaveState::Failing; }
     bool requestCopyElements(const std::vector<ElementFork>& forks, const std::vector<std::string>& rewrites,
                              const std::map<std::string, std::string>& copied);
     std::map<std::string, std::string> elementsCopied();

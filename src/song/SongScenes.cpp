@@ -103,6 +103,9 @@ bool SongScenes::park()
     if (!scenes || seq_.editGeneration() != edits) return false;
     log(true, current_ + ": kept in memory until the card takes them");
     parked_.push_back({current_, std::move(scenes), own_});
+    /* Said before the sequencer has nothing to save: scenesSaved() is asked in between. */
+    if (ISongEngine* se = getPlatformServices().songEngine; se && saving_ == SongSaveState::Failing)
+        se->setScenesSaveState(saving_);
     seq_.clearDirty();
     return true;
 }
@@ -162,7 +165,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
         warned_ = legacy;
         if (!current_.empty()) { seq_.resetScenes(); seq_.clearDirty(); }
         setCurrent("");
-        saving_ = SongSaveState::Failing;
+        saving_ = SongSaveState::ScenesNotRead;
         return;
     }
     if (played) {
@@ -263,7 +266,7 @@ void SongScenes::switchTo(const std::string& cardRoot, const Wanted& want)
         warned_ = path;
         seq_.resetScenes();
         setCurrent("");
-        saving_ = SongSaveState::Failing;          // what is played meanwhile is not kept
+        saving_ = SongSaveState::ScenesNotRead;
         return;
     case SequenceLoad::Absent:
         adopt(cardRoot, path, want.hasSeqTrack);

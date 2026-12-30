@@ -615,6 +615,28 @@ TEST_CASE("scenes the card does not take wait in memory, and every song has its 
     }
 }
 
+TEST_CASE("scenes waiting in memory are not on the card yet, and the engine says so", "[song][scenes][save]") {
+    Rig r;
+    Services svc(r.engine.get(), nullptr);
+    SongScenes store(r.seq, nullptr);
+    const auto sweep = [&](int n) { while (n-- > 0) store.sweep(r.dir.string()); };
+    REQUIRE(r.open("Demo"));
+    sweep(2);
+    r.seq.setSceneBars(0, 2);
+    const fs::path file = store.currentFile();
+    fs::create_directories(file.string() + ".tmp/x");     // the write is refused
+    REQUIRE(r.open("Other"));
+    sweep(1);
+    REQUIRE(store.currentFile() != file.string());
+    CHECK_FALSE(r.seq.dirty());
+    CHECK_FALSE(r.engine->scenesSaved());
+    CHECK(r.engine->saveState() == SongSaveState::Failing);
+    fs::remove_all(file.string() + ".tmp");
+    sweep(3);
+    CHECK(r.engine->scenesSaved());
+    CHECK(fs::exists(file));
+}
+
 TEST_CASE("no more songs' scenes wait in memory than there is room for: the last ones stay up", "[song][scenes][save]") {
     ScenesRig s;
     std::vector<fs::path> files;

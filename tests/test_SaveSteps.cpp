@@ -308,7 +308,7 @@ struct ScenesOnCard {
         REQUIRE(seq.addEventTicks(0, 0, (uint8_t)pad, 100));
         seq.markDirty();
         if (!file.empty()) played[file].insert(pad);
-        else REQUIRE(songs.scenesSaving == SongSaveState::Failing);   // no song's scenes are up, and it says so
+        else REQUIRE(songs.scenesSaving == SongSaveState::ScenesNotRead);   // no song's scenes are up, and it says so
         sweep(1);
     }
 };

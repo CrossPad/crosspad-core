@@ -11,8 +11,8 @@ are described in their `chore: X.Y.Z` commits.
 ### Added
 
 - `ISongEngine::saveState()`: whether the open song and its scenes are on the
-  card -- `Saved`, `Waiting`, `Failing`, or `OtherSong` when the card holds
-  another song under the name -- for a screen to say.
+  card -- `Saved`, `Waiting`, `Failing`, `OtherSong` when the card holds another
+  song under the name, `ScenesNotRead` -- for a screen to say.
 - `ISongEngine::openError()`: why the song asked for did not open. `openState()`
   is then Ready again, with the song that stayed open.
 - `OwnFile` (`crosspad/platform/OwnFile.hpp`): what a file may hold and still be
