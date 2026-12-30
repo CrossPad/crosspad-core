@@ -6,6 +6,17 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.65.1 — 2026-12-30
+
+### Fixed
+
+- A `kit.json` could name a sample outside its kit's folder with `..`, and a
+  pad with pitch or a filter then had its rendered copy written there too.
+  `resolveKitSamplePath()` now looks for such a sample inside the kit. On the
+  CrossPad itself such a path never opened (FAT there has no `..`); a program
+  that opens kits on a computer followed it. The tidy after a rate conversion
+  still keeps a file that another kit names this way.
+
 ## 2.65.0 — 2026-12-23
 
 ### Added

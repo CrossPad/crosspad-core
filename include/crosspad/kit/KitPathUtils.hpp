@@ -19,6 +19,8 @@ void setKitPathFsPrefix(const std::string& prefix);
 /// layouts in the wild: samples next to kit.json, and samples gathered in a
 /// SAMPLES/ subdirectory (how packaged libraries ship). kit.json names the
 /// bare file either way, so the on-disk layout decides.
+/// A sampleFile whose ".." leaves the kit's folder (or, starting with '/', the
+/// card) is looked for inside it instead.
 std::string resolveKitSamplePath(const std::string& kitJsonPath,
                                   const std::string& sampleFile);
 

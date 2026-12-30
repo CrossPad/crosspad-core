@@ -1066,6 +1066,16 @@ KitTidyResult tidyKit(IKitConvertHost& host, const std::string& kitJsonPath,
             normalize(p);
             named += p;
             named += '\n';
+            /* The loader keeps a ".." inside the kit; whoever wrote the kit
+             * meant the file outside, which is not this tidy's to remove. */
+            if (sample[0] == '/') return;
+            const std::string dir = std::string(otherFs).substr(0, std::string(otherFs).rfind('/') + 1);
+            for (const char* sub : {"", "SAMPLES/"}) {
+                if (!withSuffix(p, (dir + sub).c_str(), sample.c_str())) { doubt = true; return; }
+                normalize(p);
+                named += p;
+                named += '\n';
+            }
         };
         for (const Pad& pad : kit->pads)
             for (const SampleSlot& slot : pad.samples) if (!slot.sample.empty()) add(slot.sample);
