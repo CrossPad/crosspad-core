@@ -4,6 +4,7 @@
 #include "crosspad/live/CardServer.hpp"
 #include "crosspad/util/Crc32.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -250,6 +251,50 @@ TEST_CASE("card: nothing is kept once no computer follows", "[live]")
     CHECK(w.list().size() == 1);
 }
 
+TEST_CASE("card: a computer that left in the middle of a file does not hold the worker", "[live]")
+{
+    Card c;
+    c.put("/SONGS/a/x.wav", std::string(200000, 'x'));
+    c.put("/SONGS/a/y.wav", std::string(200000, 'y'));
+    /* Nobody takes a frame. The platform sees in the worker's wait that the computer left, as on
+     * the board; the second time the next one is there before the worker looked again. */
+    static CardServer* server;
+    static int waits;
+    static bool back;
+    CardServer s(c.root.string().c_str(), [] {
+        if (++waits == 3) { server->stop(); if (back) REQUIRE(server->start()); }
+        REQUIRE(waits < 1000);
+    });
+    server = &s;
+    uint8_t p[kCardPayload], b[kCardFrame];
+    for (bool again : {false, true}) {
+        waits = 0;
+        back = again;
+        REQUIRE(s.start());
+        s.onFrame(b, cardFrame(b, CardMessage::Get, 1, p, encodeGet(p, 0, 200000, "/SONGS/a/x.wav")));
+        s.onFrame(b, cardFrame(b, CardMessage::Check, 2, p, encodePath(p, "/SONGS/a/y.wav")));
+        while (s.work()) {}                      // it comes back, though both blocks are full
+        CHECK(waits == 3);
+        CHECK(s.next(b) == 0);                   // and nothing of that file is for the next computer
+    }
+    CHECK(s.on());
+    s.onFrame(b, cardFrame(b, CardMessage::Get, 1, p, encodeGet(p, 100, 50, "/SONGS/a/y.wav")));
+    std::string bytes;
+    CardDone d;
+    d.status = CardStatus::Busy;
+    for (int i = 0; i < 100 && d.status == CardStatus::Busy; ++i) {
+        s.work();
+        while (const size_t n = s.next(b)) {
+            CardFrame f;
+            REQUIRE(parseCard(b, n, f));
+            if (f.message == CardMessage::Data) bytes.append(reinterpret_cast<const char*>(f.payload) + 4, f.size - 4);
+            else REQUIRE(decode(f.payload, f.size, d));
+        }
+    }
+    CHECK(d.status == CardStatus::Ok);
+    CHECK(bytes == std::string(50, 'y'));
+}
+
 TEST_CASE("card: the CrossPad's Help comes with it", "[live]")
 {
     Card c;
@@ -287,6 +332,32 @@ TEST_CASE("card: a computer comes and goes while the worker works", "[live]")
     end = true;
     worker.join();
     port.join();
+}
+
+TEST_CASE("card: the first question of a computer that came back is answered", "[live]")
+{
+    Card c;
+    c.put("/SONGS/a/x.wav", "0123456789");
+    CardServer server(c.root.string().c_str(), [] { std::this_thread::yield(); });
+    std::atomic<bool> end{false};
+    std::thread worker([&] { while (!end) if (!server.work()) std::this_thread::yield(); });
+    int lost = 0;
+    for (unsigned id = 1; id <= 3000 && !lost; ++id) {
+        uint8_t p[kCardPayload], b[kCardFrame];
+        REQUIRE(server.start());
+        server.onFrame(b, cardFrame(b, CardMessage::Get, id, p, encodeGet(p, 0, 10, "/SONGS/a/x.wav")));
+        const auto late = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (bool answered = false; !answered && !lost;) {
+            CardFrame f;
+            if (const size_t n = server.next(b)) answered = parseCard(b, n, f) && f.id == id && f.message == CardMessage::Done;
+            else if (std::chrono::steady_clock::now() > late) lost = (int)id;
+            else std::this_thread::yield();
+        }
+        server.stop();
+    }
+    end = true;
+    worker.join();
+    CHECK(lost == 0);
 }
 
 TEST_CASE("card: rubbish is no question and no answer", "[live]")

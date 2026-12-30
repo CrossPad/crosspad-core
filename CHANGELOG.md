@@ -6,7 +6,7 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
-## 2.66.0 — 2026-12-25
+## 2.68.0 — 2026-12-30
 
 ### Fixed
 
@@ -40,6 +40,39 @@ are described in their `chore: X.Y.Z` commits.
   `allNotesOff`; `PadLedController` `setAnimationMode`, `setNoteOnCallback`,
   `setAftertouchCallback`, `setAnimationCompleteCallback`; `MidiInputHandler`
   `handleSampleNoteOn`, `handleSampleNoteOff`.
+
+## 2.67.0 — 2026-12-30
+
+### Added
+
+- `crosspad/util/HeapRoom.hpp`: `heapHasRoom()`, asked before a container grows
+  by what a card holds.
+
+### Changed
+
+- Nothing in core throws or catches any more, so a board can be built without
+  C++ exceptions (their tables were 264 kB of its image, and of its PSRAM). The
+  kit scan asks for memory first and lists what fits, as before.
+- `RGBCallbackManager` calls its callbacks directly: one that throws is no
+  longer swallowed.
+
+### Fixed
+
+- `CardServer`: a computer that leaves in the middle of a file no longer holds
+  the card worker, the open file and about 50 kB.
+
+## 2.65.1 — 2026-12-30
+
+### Fixed
+
+- A `kit.json` could name a sample outside its kit's folder with `..`, and a
+  pad with pitch or a filter then had its rendered copy written there too.
+  `resolveKitSamplePath()` now resolves the `..` itself, taking both `/` and
+  `\` as separators, and looks for the sample inside the kit; a name without a
+  `..` segment is passed on unchanged. On the
+  CrossPad itself such a path never opened (FAT there has no `..`); a program
+  that opens kits on a computer followed it. The tidy after a rate conversion
+  still keeps a file that another kit names this way.
 
 ## 2.65.0 — 2026-12-23
 

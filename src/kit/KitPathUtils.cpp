@@ -2,6 +2,8 @@
 #include <crosspad/kit/KitPathUtils.hpp>
 #include <crosspad/platform/IFileSystem.hpp>
 
+#include "KitSampleRef.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -94,6 +96,30 @@ int listingLookup(const std::string& dir, const std::string& file) {
 
 } // namespace
 
+std::string sampleRefInKit(const std::string& ref) {
+    std::vector<std::string> kept;
+    bool dotted = false;
+    for (size_t at = 0; at <= ref.size();) {
+        size_t end = ref.find_first_of("/\\", at);
+        if (end == std::string::npos) end = ref.size();
+        const std::string seg = ref.substr(at, end - at);
+        at = end + 1;
+        if (seg == "..") {
+            dotted = true;
+            if (!kept.empty()) kept.pop_back();
+        } else if (!seg.empty() && seg != ".") {
+            kept.push_back(seg);
+        }
+    }
+    if (!dotted) return ref;
+    std::string out;
+    for (const std::string& seg : kept) {
+        if (!out.empty()) out += '/';
+        out += seg;
+    }
+    return ref[0] == '/' ? "/" + out : out;
+}
+
 void setKitPathFsPrefix(const std::string& prefix) {
     g_fsPrefix = prefix;
     forgetKitListings();
@@ -105,9 +131,10 @@ void forgetKitListings() {
 }
 
 std::string resolveKitSamplePath(const std::string& kitJsonPath,
-                                 const std::string& sampleFile) {
-    if (sampleFile.empty()) return "";
-    if (sampleFile[0] == '/') return sampleFile;
+                                 const std::string& ref) {
+    if (ref.empty()) return "";
+    const std::string sampleFile = sampleRefInKit(ref);
+    if (ref[0] == '/') return sampleFile;
 
     const std::string dir  = parentDir(kitJsonPath);
     const std::string flat = dir + "/" + sampleFile;

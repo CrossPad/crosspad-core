@@ -563,9 +563,10 @@ TEST_CASE("a sample named with .. is never written or removed outside the kit", 
     REQUIRE(c.begin(host, kit + "/kit.json", 44100));
     REQUIRE(runAll(c) == KitRateConverter::Phase::Done);
     CHECK_FALSE(fs::exists(g_root + "/kits/victim.wav"));      // written outside before
-    CHECK(fs::exists(kit + "/44k1/_shared/victim.wav"));       // a borrowed file: copied in
-    // A dotted spelling is not the kit's own (review 2): never removed. Here
-    // it does not even open -- SAMPLES/ is not there -- as on the board.
+    CHECK_FALSE(fs::exists(kit + "/44k1/_shared/victim.wav")); // nor read from there
+    // A dotted spelling is not the kit's own: the copy is converted, the file
+    // itself never removed.
+    CHECK(fs::exists(kit + "/44k1/_shared/own.wav"));
     KitTidyResult t = tidyKit(host, kit + "/kit.json", g_root + "/kits", 44100);
     CHECK(t.ok);
     CHECK(fs::exists(g_root + "/victim.wav"));                 // removed before
