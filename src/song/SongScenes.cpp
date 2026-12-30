@@ -79,7 +79,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
 {
     const std::string legacy = cardRoot + kLegacyFile;
     const std::string mark = cardRoot + kAdoptedMark;
-    const bool first = !getFileSystem().exists(mark.c_str());
+    const bool first = getFileSystem().stat(mark.c_str(), nullptr) == FsStat::Missing;
     /* An element is newer than the shared file and holds no song's grooves from
      * before: it was given the card's old scenes, other than its kit tracks name. */
     if (path.find(std::string("/") + AudioSong::elementsDir() + "/") != std::string::npos) {
@@ -89,11 +89,24 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
         setCurrent(path);
         return;
     }
-    if (current_.empty() && seq_.dirty() && seq_.eventCount() > 0) {
+    const bool played = current_.empty() && seq_.dirty() && seq_.eventCount() > 0;
+    const SequenceLoad shared =
+        !played && (first || hasSeqTrack) ? SequenceStore::open(seq_, legacy) : SequenceLoad::Absent;
+    if (shared == SequenceLoad::Unreadable) {
+        /* They may be this song's: none are shown and none saved, and the sweep
+         * asks again -- until they read, or something is played, which is then
+         * the song's own. */
+        if (warned_ != legacy) log(true, legacy + " is there but unreadable; " + path + " waits for it");
+        warned_ = legacy;
+        if (!current_.empty()) { seq_.resetScenes(); seq_.clearDirty(); }
+        setCurrent("");
+        return;
+    }
+    if (played) {
         seq_.markDirty();
         setCurrent(path);
         log(false, path + ": keeps the " + std::to_string(seq_.eventCount()) + " events played before it opened");
-    } else if ((first || hasSeqTrack) && SequenceStore::load(seq_, legacy)) {
+    } else if (shared == SequenceLoad::Loaded) {
         seq_.markDirty();
         setCurrent(path);
         log(false, path + ": adopted " + std::to_string(seq_.eventCount()) + " events from " + legacy);
@@ -103,7 +116,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
             std::lock_guard<std::mutex> lock(pathMutex_);
             kit = pendingKit_;
         }
-        if (first && !getFileSystem().exists(legacy.c_str()) && !kit.empty() &&
+        if (first && !kit.empty() &&
             SequenceStore::load(seq_, kitAssetPath(kit, SequenceStore::fileName()))) {
             seq_.markDirty();
             log(false, path + ": adopted " + std::to_string(seq_.eventCount()) + " events from the kit");
@@ -114,7 +127,8 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
         }
         setCurrent(path);
     }
-    if (first && !live::cardReadOnly()) {
+    /* Shared scenes nobody could read yet are still to be handed on. */
+    if (first && !(played && warned_ == legacy) && !live::cardReadOnly()) {
         if (FILE* f = std::fopen(mark.c_str(), "w")) std::fclose(f);
     }
 }
@@ -124,8 +138,11 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
 /// and this one's scenes come in.
 void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, bool hasSeqTrack)
 {
-    if (!current_.empty() && seq_.dirty() && getFileSystem().stat(folderOf(current_).c_str(), nullptr) != FsStat::Missing) {
-        save("song change");
+    /* Not saved, they stay up and the sweep tries again: this song's scenes
+     * would take the place of the only copy. */
+    if (!current_.empty() && seq_.dirty() &&
+        getFileSystem().stat(folderOf(current_).c_str(), nullptr) != FsStat::Missing && !save("song change")) {
+        return;
     }
     switch (SequenceStore::open(seq_, path)) {
     case SequenceLoad::Loaded:

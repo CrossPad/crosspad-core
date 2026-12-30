@@ -415,6 +415,67 @@ TEST_CASE("a song left while its folder does not answer still saves its scenes",
     CHECK(fs::exists(file));
 }
 
+TEST_CASE("scenes that could not be saved are not replaced by the next song's", "[song][scenes][save]") {
+    ScenesRig s;
+    const fs::path a = s.open("a");
+    s.scenes.sweep(s.root());
+    s.hit(5);
+    const fs::path inTheWay = a.string() + ".tmp";
+    fs::create_directories(inTheWay / "x");               // the write is refused
+    const fs::path b = s.open("b");
+    for (int i = 0; i < 3; ++i) s.scenes.sweep(s.root());
+    CHECK(s.r.seq.eventCount() == 1);
+    CHECK(s.scenes.currentFile() == a.string());
+    CHECK_FALSE(fs::exists(b));
+
+    SECTION("saved when the card takes them, then the next song's come in") {
+        fs::remove_all(inTheWay);
+        s.scenes.sweep(s.root());
+        CHECK(fs::exists(a));
+        CHECK(s.scenes.currentFile() == b.string());
+        CHECK(s.r.seq.eventCount() == 0);
+    }
+    SECTION("the song they are of went: nothing to wait for") {
+        fs::remove_all(a.parent_path());
+        s.scenes.sweep(s.root());
+        CHECK(s.scenes.currentFile() == b.string());
+    }
+}
+
+TEST_CASE("the old shared scenes are not given up because they would not open once", "[song][scenes][save]") {
+    ScenesRig s;
+    const fs::path shared = s.root() + SongScenes::kLegacyFile;
+    const fs::path mark = s.root() + SongScenes::kAdoptedMark;
+    s.hit(5);
+    fs::create_directories(shared.parent_path());
+    REQUIRE(SequenceStore::save(s.r.seq, shared.string()));
+    s.r.seq.resetScenes();
+    s.r.seq.clearDirty();
+    const std::string bytes = slurp(shared);
+    unopenable(shared);
+    const fs::path a = s.open("a");
+    for (int i = 0; i < 2; ++i) s.scenes.sweep(s.root());
+    CHECK_FALSE(fs::exists(mark));
+    CHECK(s.scenes.currentFile().empty());
+
+    SECTION("it reads: they are the song's") {
+        fs::remove(shared);
+        spit(shared, bytes);
+        s.scenes.sweep(s.root());
+        CHECK(s.r.seq.eventCount() == 1);
+        CHECK(s.scenes.currentFile() == a.string());
+        CHECK(fs::exists(mark));
+    }
+    SECTION("something is played first: that is the song's, the shared ones wait") {
+        s.hit(7);
+        s.scenes.sweep(s.root());
+        s.scenes.sweep(s.root());
+        CHECK(s.scenes.currentFile() == a.string());
+        CHECK(fs::exists(a));
+        CHECK_FALSE(fs::exists(mark));
+    }
+}
+
 TEST_CASE("a kit saved with no memory left keeps its kit.json", "[kit][save]") {
     Rig r;
     const fs::path file = r.dir / "crosspad" / "kits" / "A" / "kit.json";
