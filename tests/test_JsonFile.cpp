@@ -88,3 +88,37 @@ TEST_CASE("json file: whole or not at all", "[json][save]") {
         CHECK_FALSE(fs::exists(path + ".bak"));
     }
 }
+
+TEST_CASE("json file: the .tmp a cut left is the file until the next one is in", "[json][save]") {
+    Dir d;
+    const std::string path = (d.path / "x.json").string();
+    JsonDocument doc;
+    doc["v"] = 3;
+    spit(path + ".bak", "{\"v\":1}");
+
+    SECTION("whole: a save the card refuses leaves it as the file") {
+        spit(path + ".tmp", "{\"v\":2}");
+        doc["long"] = std::string(4000, 'x');
+        test::FullCard full(1000);
+        CHECK_FALSE(writeJsonFile(doc, path));
+        CHECK(slurp(path) == "{\"v\":2}");
+    }
+    SECTION("whole: the next save replaces it") {
+        spit(path + ".tmp", "{\"v\":2}");
+        uint64_t mark = 0, read = 0;
+        REQUIRE(writeJsonFile(doc, path, &mark));
+        CHECK(slurp(path) == "{\"v\":3}");
+        CHECK_FALSE(fs::exists(path + ".tmp"));
+        CHECK_FALSE(fs::exists(path + ".bak"));
+        REQUIRE(fileMarkOf(path, read));
+        CHECK(read == mark);
+    }
+    SECTION("cut short: the .bak is the file, and stays when the save fails") {
+        spit(path + ".tmp", "{\"v\":");
+        doc["long"] = std::string(4000, 'x');
+        test::FullCard full(1000);
+        CHECK_FALSE(writeJsonFile(doc, path));
+        CHECK_FALSE(fs::exists(path));
+        CHECK(slurp(path + ".bak") == "{\"v\":1}");
+    }
+}

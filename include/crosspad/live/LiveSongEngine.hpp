@@ -78,6 +78,7 @@ public:
     bool requestOpen(const std::string& n) override { return on() || in_.requestOpen(n); }
     bool requestOpenElement(const std::string& r) override { return on() || in_.requestOpenElement(r); }
     SongOpState openState() const override;
+    SongOpenError openError() const override;
 
     // ── Work on the card: the CrossPad does it ──
     bool requestBakeElement() override { return on() ? asked() : in_.requestBakeElement(); }

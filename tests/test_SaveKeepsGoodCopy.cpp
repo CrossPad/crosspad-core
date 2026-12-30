@@ -113,7 +113,8 @@ TEST_CASE("a song.json that will not open is no new song", "[song][save]") {
     }
     AudioSong s;
     CHECK(s.load(other.parent_path().string()) == SongLoad::Unreadable);
-    CHECK(openEnd(r, "Other") == SongOpState::Failed);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);     // with the song that is open
+    CHECK(r.engine->openError() == SongOpenError::NotRead);
     CHECK(openName(r) == "Demo");
     CHECK(fs::is_symlink(other));
 }
@@ -136,11 +137,18 @@ TEST_CASE("a song that could not be saved stays open, and is saved when the card
     const fs::path block = fs::path(r.platform.root) / "Demo" / "song.json.tmp";
     fs::create_directories(block);                        // nothing can be written there
     setBpm(r, 133.0f);
-    CHECK(openEnd(r, "Other") == SongOpState::Failed);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);     // with the song that is open
+    CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);
     CHECK(openName(r) == "Demo");
+    SECTION("asked again on a card that never takes it: without the edits") {
+        CHECK(openEnd(r, "Other") == SongOpState::Ready);
+        CHECK(r.engine->openError() == SongOpenError::None);
+        CHECK(openName(r) == "Other");
+    }
     fs::remove(block);
     SECTION("asked again") {
         CHECK(openEnd(r, "Other") == SongOpState::Ready);
+        CHECK(openName(r) == "Other");
         CHECK(bpmOnCard(r, "Demo") == 133.0f);
     }
     SECTION("by itself") {
@@ -156,6 +164,87 @@ TEST_CASE("a song whose folder is not on the card keeps no other song shut", "[s
     CHECK(openEnd(r, "Other") == SongOpState::Ready);
     CHECK(openName(r) == "Other");
     CHECK_FALSE(fs::exists(fs::path(r.platform.root) / "Demo"));
+}
+
+TEST_CASE("an unsaved song is not written over another card's song of its name", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    setBpm(r, 120.0f);
+    REQUIRE(waitFor([&] { return bpmOnCard(r, "Demo") == 120.0f; }, 8000));
+    const fs::path file = fs::path(r.platform.root) / "Demo" / "song.json";
+    const std::string mine = slurp(file);
+    AudioSong other;
+    other.dir = file.parent_path().string();
+    other.bpm = 77.0f;
+    r.platform.storage.store(false);                      // the card is out
+    setBpm(r, 133.0f);
+    REQUIRE(other.save());                                // and this is the one that goes in
+    const std::string theirs = slurp(file);
+    r.platform.storage.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(7000));   // past the retry
+    CHECK(slurp(file) == theirs);
+
+    SECTION("the first card is back") {
+        spit(file, mine);
+        CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 133.0f; }, 8000));
+    }
+    SECTION("the other card's song is opened") {
+        CHECK(openEnd(r, "Demo") == SongOpState::Ready);
+        CHECK(r.engine->openError() == SongOpenError::OpenNotSaved);
+        CHECK(openEnd(r, "Demo") == SongOpState::Ready);
+        std::lock_guard<std::recursive_mutex> l(r.engine->songMutex());
+        CHECK(r.engine->song().bpm == 77.0f);
+    }
+}
+
+TEST_CASE("edits that could not be saved outlive an open that fails", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    const fs::path demo = fs::path(r.platform.root) / "Demo", away = r.dir / "away";
+    setBpm(r, 120.0f);
+    REQUIRE(waitFor([&] { return bpmOnCard(r, "Demo") == 120.0f; }, 8000));
+    const fs::path other = fs::path(r.platform.root) / "Other" / "song.json";
+    spit(other, "x");
+    unopenable(other);
+    fs::rename(demo, away);                               // another card in the slot
+    setBpm(r, 133.0f);
+    CHECK(openEnd(r, "Other") == SongOpState::Ready);
+    CHECK(r.engine->openError() == SongOpenError::NotRead);
+    CHECK(openName(r) == "Demo");
+    fs::rename(away, demo);
+    CHECK(waitFor([&] { return bpmOnCard(r, "Demo") == 133.0f; }, 8000));
+}
+
+TEST_CASE("a card that goes while a song opens gives no new song", "[song][save]") {
+    Rig r;
+    REQUIRE(r.open("Demo"));
+    /* The folders are made, and then there is no card: nothing opens, stat() says Missing. */
+    struct Going final : crosspad::PosixFileSystem {
+        std::string dir, clips;
+        std::atomic<bool> gone{false};
+        fs::path away;
+        bool makeDir(const char* path) override {
+            const bool ok = PosixFileSystem::makeDir(path);
+            if (clips == path) { fs::rename(dir, away); gone.store(true); }
+            return ok;
+        }
+    } card;
+    const fs::path other = fs::path(r.platform.root) / "Other" / "song.json";
+    AudioSong s;
+    s.dir = other.parent_path().string();
+    s.bpm = 77.0f;
+    fs::create_directories(s.dir);
+    REQUIRE(s.save());
+    card.dir = s.dir;
+    card.clips = s.dir + "/" + AudioSong::clipsDir();
+    card.away = r.dir / "away";
+    {
+        test::UseFileSystem use(card);
+        CHECK(openEnd(r, "Other") == SongOpState::Ready);
+        CHECK(r.engine->openError() == SongOpenError::NotRead);
+        CHECK(openName(r) == "Demo");
+        r.engine.reset();                                 // its worker asks the card until then
+    }
 }
 
 TEST_CASE("a new clip never takes the name of one the card would not answer for", "[song][save]") {
@@ -435,11 +524,43 @@ TEST_CASE("scenes that could not be saved are not replaced by the next song's", 
         CHECK(s.scenes.currentFile() == b.string());
         CHECK(s.r.seq.eventCount() == 0);
     }
+    SECTION("the song is opened once more: it gets its own, whatever the card takes") {
+        s.songs.generation++;
+        s.scenes.sweep(s.root());
+        CHECK(s.scenes.currentFile() == b.string());
+        CHECK(s.r.seq.eventCount() == 0);
+    }
     SECTION("the song they are of went: nothing to wait for") {
         fs::remove_all(a.parent_path());
         s.scenes.sweep(s.root());
         CHECK(s.scenes.currentFile() == b.string());
     }
+}
+
+TEST_CASE("scenes are not written over another card's song of the same name", "[song][scenes][save]") {
+    ScenesRig s;
+    const fs::path a = s.open("a");
+    s.scenes.sweep(s.root());
+    s.hit(5);
+    s.scenes.sweep(s.root());
+    const std::string mine = slurp(a);
+    REQUIRE_FALSE(mine.empty());
+    s.hit(7);
+    spit(a, "{\"version\":1,\"scenes\":[]}");              // another card went in
+    for (int i = 0; i < 3; ++i) s.scenes.sweep(s.root());
+    CHECK(slurp(a) == "{\"version\":1,\"scenes\":[]}");
+    spit(a, mine);                                        // and the first one again
+    s.scenes.sweep(s.root());
+    CHECK(slurp(a) != mine);
+}
+
+TEST_CASE("no card is not a song without scenes", "[song][scenes][save]") {
+    ScenesRig s;
+    const fs::path a = s.open("a");
+    s.scenes.sweep((s.r.dir / "unmounted").string());
+    CHECK(s.scenes.currentFile().empty());
+    s.scenes.sweep(s.root());
+    CHECK(s.scenes.currentFile() == a.string());
 }
 
 TEST_CASE("the old shared scenes are not given up because they would not open once", "[song][scenes][save]") {

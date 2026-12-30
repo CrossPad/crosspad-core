@@ -441,7 +441,9 @@ public:
     /// Written beside song.json and swapped in, the old file kept as .bak
     /// until the new one is in place; load() falls back to either, so a cut
     /// at any point costs at most the edit being saved.
-    bool save() const;
+    /// @p mark, when given, tells the file written from any other (the engine's,
+    /// which does not write over a song.json it did not read or write).
+    bool save(uint64_t* mark = nullptr) const;
 
     std::string clipPath(const std::string& file) const { return dir + "/" + clipsDir() + "/" + file; }
 

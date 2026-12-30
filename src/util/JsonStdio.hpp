@@ -56,12 +56,23 @@ private:
     size_t len_ = 0;
 };
 
+/// A file's contents as a number (FNV-1a), to tell the file read or written
+/// before from another one by its name: a card's song.json from another card's.
+/// The time a file has cannot tell: a board that was never given the time dates
+/// them all alike.
+constexpr uint64_t kFileMarkStart = 14695981039346656037ull;
+inline uint64_t fileMark(uint64_t mark, const uint8_t* s, size_t n) {
+    for (size_t i = 0; i < n; ++i) mark = (mark ^ s[i]) * 1099511628211ull;
+    return mark;
+}
+
 /// stdio buffers the writes; a failed one sets the stream's error flag, which
 /// closeWritten() reports.
 struct JsonFileWriter {
     FILE* f;
-    size_t write(uint8_t c) { return fputc((int)c, f) == EOF ? 0u : 1u; }
-    size_t write(const uint8_t* s, size_t n) { return fwrite(s, 1, n, f); }
+    uint64_t mark = kFileMarkStart;   ///< of what was written: fileMarkOf()
+    size_t write(uint8_t c) { mark = fileMark(mark, &c, 1); return fputc((int)c, f) == EOF ? 0u : 1u; }
+    size_t write(const uint8_t* s, size_t n) { mark = fileMark(mark, s, n); return fwrite(s, 1, n, f); }
 };
 
 /// Closes a file written through JsonFileWriter. True only if every write and

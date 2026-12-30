@@ -628,6 +628,7 @@ struct SongEngine::Impl {
     }
     std::string contextWhy();
     SongOpState openState() const { return openState_.load(); }
+    SongOpenError openError() const { return openError_.load(); }
     bool requestRename(const std::string& name);
     bool requestDelete();
     bool requestTempo(float bpm);
@@ -814,6 +815,7 @@ private:
     /// @p remember: @p name is the project to open at the next boot (an
     /// element is not).
     SongOpState doOpen(const std::string& name, bool remember = true);
+    SongOpState openSong(const std::string& name, bool remember = true);
     bool askToOpen(const std::string& name, bool remember);
     SongOpState doBakeElement();
     SongOpState doElementFromRegion();
@@ -1105,6 +1107,9 @@ private:
     std::atomic<bool> openReq_{false}, saveReq_{false}, playReq_{false};
     std::atomic<int64_t> saveAtUs_{0};            // a committed song is saved from then on
     bool saveFailed_ = false;                     // worker: the last save did not reach the card
+    uint64_t savedMark_ = 0;                      // worker: what song_'s file held when read or written last (fileMarkOf())
+    std::string refusedFor_;                      // worker: the song not opened because song_ could not be saved
+    std::atomic<SongOpenError> openError_{SongOpenError::None};
     std::atomic<SongOpState> openState_{SongOpState::Idle};
     std::atomic<uint32_t> playFrom_{0};
     std::atomic<SyncTake> playTake_{SyncTake::None};

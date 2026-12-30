@@ -6,6 +6,8 @@
 #include "crosspad/live/ReadOnly.hpp"
 #include "SongEngineImpl.hpp"
 
+#include "../util/JsonFile.hpp"
+
 namespace crosspad {
 
 std::vector<std::string> SongEngine::Impl::projects() {
@@ -226,6 +228,17 @@ void SongEngine::Impl::doListClips() {
     clips_ = std::move(out);
 }
 
+/// Worker: doOpen(), and what it leaves open. A song that did not open leaves
+/// the one that was, as open as before: its scenes, sounds and freezes go on.
+SongOpState SongEngine::Impl::openSong(const std::string& name, bool remember) {
+    openError_.store(SongOpenError::NotRead);
+    if (doOpen(name, remember) == SongOpState::Ready) {
+        openError_.store(SongOpenError::None);
+        return SongOpState::Ready;
+    }
+    return opened_ ? SongOpState::Ready : SongOpState::Failed;
+}
+
 /// Worker: open a project -- make its folders, read its song, remember
 /// it. Read into a copy first, outside songMutex_, so the UI's timers are
 /// not held out by the card; a song that cannot be read is not opened, and
@@ -244,13 +257,18 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
             open = song_.dir;
         }
         /* With its folder gone -- another card in the slot -- there is nowhere
-         * to write it, and it must not keep every other song shut. */
-        if (!fsx::missing(open)) {
+         * to write it, and it must not keep every other song shut. Nor may a
+         * card that takes nothing any more: asked for a second time, the song
+         * opens without those edits. */
+        const bool gone = fsx::missing(open) && p.storageReady();
+        if (!gone && refusedFor_ != name) {
             logf(true, "%s not opened: the open song's last edits are not on the card", name.c_str());
+            refusedFor_ = name;
+            openError_.store(SongOpenError::OpenNotSaved);
             return SongOpState::Failed;
         }
-        saveReq_.store(false);
     }
+    refusedFor_.clear();
     const std::string root = p.songsRoot();
     const std::string dir = root + "/" + name;
     /* An element's folder is two down: the library's, then its own. */
@@ -262,7 +280,13 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
         return SongOpState::Failed;
     }
     AudioSong fresh;
-    if (fresh.load(dir) == SongLoad::Unreadable) {
+    uint64_t mark = 0;
+    SongLoad got = fileMarkOf(dir + "/" + AudioSong::fileName(), mark) ? fresh.load(dir) : SongLoad::Unreadable;
+    /* A card that went since the folders were made has no files either: that is
+     * no new song, to be saved over the one it has when it is back. */
+    if (got == SongLoad::New && !live::cardReadOnly() &&
+        (mark || !p.storageReady() || !fsx::exists(dir + "/" + AudioSong::clipsDir()))) got = SongLoad::Unreadable;
+    if (got == SongLoad::Unreadable) {
         logf(true, "%s/%s unreadable; left as it is", dir.c_str(), AudioSong::fileName());
         return SongOpState::Failed;
     }
@@ -292,6 +316,9 @@ SongOpState SongEngine::Impl::doOpen(const std::string& name, bool remember) {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
         /* An element open until now was left to come here: its blocks are baked first. */
         leftRef_ = opened_ && is_element_ref(song_.name) && song_.name != name ? song_.name : std::string();
+        saveReq_.store(false);      // edits of the last song that could not be saved go with it
+        saveFailed_ = false;
+        savedMark_ = mark;
         song_ = std::move(fresh);
         openGen_.fetch_add(1);
         /* Another song: nothing of the last one's to undo. */
@@ -326,7 +353,7 @@ void SongEngine::Impl::openLast() {
     lastTried_ = true;
     std::string name = p.loadCurrent();
     if (!valid_name(name)) name = "Song 1";
-    openState_.store(doOpen(name));
+    openState_.store(openSong(name));
 }
 
 /// Worker: the open project's folder under the name asked for, and that
@@ -390,7 +417,7 @@ SongOpState SongEngine::Impl::doDelete() {
         std::lock_guard<std::mutex> l(listMutex_);
         if (!projects_.empty()) next = projects_.front();
     }
-    openState_.store(doOpen(next));
+    openState_.store(openSong(next));
     return removed ? SongOpState::Ready : SongOpState::Failed;
 }
 
@@ -407,13 +434,20 @@ bool SongEngine::Impl::doSave() {
     }
     if (live::cardReadOnly()) return true;   // the CrossPad shown here saves its own
     const int64_t t0 = p.nowUs();
-    const bool ok = p.storageReady() && copy.save();
+    /* Another card may hold a song of the same name, or a computer wrote this
+     * one: only the file this song was read from or saved as is written over. */
+    uint64_t there = 0;
+    const bool answers = p.storageReady() && fileMarkOf(copy.dir + "/" + AudioSong::fileName(), there);
+    const bool other = answers && there && there != savedMark_;
+    const bool ok = answers && !other && copy.save(&savedMark_);
     dbgMax(dbgSaveMaxUs_, p.nowUs() - t0);
     if (!ok) {
-        if (!saveFailed_) logf(true, "song.json not written; trying again");
+        if (!saveFailed_) logf(true, other ? "song.json on the card is not this song's; not written over"
+                                           : "song.json not written; trying again");
         saveAtUs_.store(p.nowUs() + (int64_t)kSaveRetryMs * 1000);
         saveReq_.store(true);
     }
+    else refusedFor_.clear();
     saveFailed_ = !ok;
     return ok;
 }

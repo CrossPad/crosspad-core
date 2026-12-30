@@ -47,6 +47,7 @@ public:
     std::vector<std::string> projects() override;
     bool requestOpen(const std::string& name) override;
     SongOpState openState() const override;
+    SongOpenError openError() const override;
     AudioSong& song() override;
     std::recursive_mutex& songMutex() override;
     void commit() override;

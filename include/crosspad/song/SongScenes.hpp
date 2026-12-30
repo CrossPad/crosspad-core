@@ -79,6 +79,10 @@ private:
     std::string shownFile_;           // current_ for other threads, under pathMutex_
     std::string current_;             // the sweep's; empty until a file was read
     std::string warned_;              // the sweep's: an unreadable file said once
+    bool saveFailed_ = false;         // the sweep's: said once
+    uint64_t mark_ = 0;               // the sweep's: what current_ held when read or written last (fileMarkOf())
+    std::string heldFor_;             // the sweep's: the song waiting for current_'s scenes to be saved, and
+    uint32_t heldGen_ = 0;            // ISongEngine::openGeneration() then
     std::atomic<bool> saveNow_{false};
     std::atomic<bool> reread_{false};
 };

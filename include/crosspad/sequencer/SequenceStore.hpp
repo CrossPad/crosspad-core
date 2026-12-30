@@ -45,7 +45,7 @@ public:
     /// there is never a moment with no complete file. Returns false if the
     /// file could not be written; the sequencer's dirty flag is left alone either way, so the
     /// caller decides whether a failed write is worth retrying.
-    static bool save(const PatternSequencer& seq, const std::string& path);
+    static bool save(const PatternSequencer& seq, const std::string& path, uint64_t* mark = nullptr);
 
     /// Replaces every scene with what the file holds: the file, else what a
     /// save cut short leaves (the new one complete as `.tmp`, or the old one

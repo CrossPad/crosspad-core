@@ -9,7 +9,7 @@
 
 namespace crosspad {
 
-bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
+bool SequenceStore::save(const PatternSequencer& seq, const std::string& path, uint64_t* mark)
 {
     /* Written beside the real file and renamed over it (writeJsonFile). A card pulled or a board
      * reset halfway through then costs the *new* take, never the one already
@@ -75,7 +75,7 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
         pair.add(reps);
     }
 
-    return writeJsonFile(doc, path);
+    return writeJsonFile(doc, path, mark);
 }
 
 bool SequenceStore::load(PatternSequencer& seq, const std::string& path)

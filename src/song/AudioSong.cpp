@@ -495,7 +495,7 @@ bool AudioSong::inElementLibrary() const
     return library == elementsDir() && is_element_ref(library + dir.substr(last));
 }
 
-bool AudioSong::save() const
+bool AudioSong::save(uint64_t* mark) const
 {
     bool notes = false;
     for (const auto& t : tracks)
@@ -639,7 +639,7 @@ bool AudioSong::save() const
         doc["seq_bars"] = seqLastBars;
     }
 
-    return writeJsonFile(doc, dir + "/" + fileName());
+    return writeJsonFile(doc, dir + "/" + fileName(), mark);
 }
 
 uint32_t AudioSong::trackEnd(int track) const

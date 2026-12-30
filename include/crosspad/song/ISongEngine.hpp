@@ -24,6 +24,13 @@ enum class BounceState : uint8_t {
     Failed,     ///< see BounceStatus::error
 };
 
+/// Why the last requestOpen() did not open its song.
+enum class SongOpenError : uint8_t {
+    None,
+    NotRead,        ///< the card or that song could not be read
+    OpenNotSaved,   ///< the open song's last edits are not on the card; the same request again goes on without them
+};
+
 /// Where opening a project is.
 enum class SongOpState : uint8_t {
     Idle,       ///< nothing asked for yet
@@ -173,7 +180,10 @@ public:
     /// Open @p name, creating it when it does not exist. The open project is
     /// remembered across boots.
     virtual bool requestOpen(const std::string& name) = 0;
+    /// Ready again with the song that was open when the one asked for did not
+    /// open: openError() says so. Failed only with none open.
     virtual SongOpState openState() const = 0;
+    virtual SongOpenError openError() const { return SongOpenError::None; }
     /// Open the element at @p ref (".elements/E%08X") as the song, creating its
     /// folder when missing. Not remembered as the project to open at boot: a
     /// restart inside an element opens the song it was reached from.

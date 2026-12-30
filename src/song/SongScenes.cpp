@@ -9,6 +9,8 @@
 #include "crosspad/sequencer/SequenceStore.hpp"
 #include "crosspad/song/ISongEngine.hpp"
 
+#include "../util/JsonFile.hpp"
+
 #include <cstdio>
 
 namespace crosspad {
@@ -19,6 +21,16 @@ std::string folderOf(const std::string& path)
 {
     const size_t slash = path.find_last_of('/');
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
+}
+
+bool missing(const std::string& path)
+{
+    return getFileSystem().stat(path.c_str(), nullptr) == FsStat::Missing;
+}
+
+bool cardAnswers(const std::string& root)
+{
+    return getFileSystem().stat(root.c_str(), nullptr) == FsStat::Found;
 }
 
 } // namespace
@@ -60,15 +72,20 @@ bool SongScenes::save(const char* why)
 {
     if (current_.empty()) return false;
     if (live::cardReadOnly()) { seq_.clearDirty(); return true; }
-    const bool ok = SequenceStore::save(seq_, current_);
+    /* Another card may hold a song of the same name: only the file these scenes
+     * were read from or saved as is written over. */
+    uint64_t there = 0;
+    const bool ok = fileMarkOf(current_, there) && (!there || there == mark_) &&
+                    SequenceStore::save(seq_, current_, &mark_);
     if (ok) {
         seq_.clearDirty();
         log(false, std::string("saved (") + why + "): " + current_);
     } else {
         /* Left dirty on purpose: the next sweep tries again, which is what
          * makes a card reinserted after a write failure pick the take up. */
-        log(true, std::string("save failed (") + why + "): " + current_);
+        if (!saveFailed_) log(true, std::string("save failed (") + why + "): " + current_);
     }
+    saveFailed_ = !ok;
     return ok;
 }
 
@@ -79,7 +96,7 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
 {
     const std::string legacy = cardRoot + kLegacyFile;
     const std::string mark = cardRoot + kAdoptedMark;
-    const bool first = getFileSystem().stat(mark.c_str(), nullptr) == FsStat::Missing;
+    const bool first = missing(mark);
     /* An element is newer than the shared file and holds no song's grooves from
      * before: it was given the card's old scenes, other than its kit tracks name. */
     if (path.find(std::string("/") + AudioSong::elementsDir() + "/") != std::string::npos) {
@@ -138,13 +155,23 @@ void SongScenes::adopt(const std::string& cardRoot, const std::string& path, boo
 /// and this one's scenes come in.
 void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, bool hasSeqTrack)
 {
+    /* Without a card nothing is there, and none of it is known to be gone. */
+    if (!cardAnswers(cardRoot)) return;
     /* Not saved, they stay up and the sweep tries again: this song's scenes
-     * would take the place of the only copy. */
-    if (!current_.empty() && seq_.dirty() &&
-        getFileSystem().stat(folderOf(current_).c_str(), nullptr) != FsStat::Missing && !save("song change")) {
-        return;
+     * would take the place of the only copy. Asked for once more, the song gets
+     * its own whatever the card says: it may never take a file again. */
+    if (!current_.empty() && seq_.dirty() && !missing(folderOf(current_)) && !save("song change")) {
+        ISongEngine* se = getPlatformServices().songEngine;
+        const uint32_t gen = se ? se->openGeneration() : 0;
+        if (heldFor_ != path) { heldFor_ = path; heldGen_ = gen; }
+        if (gen == heldGen_) return;
+        log(true, current_ + ": its last edits are given up");
     }
-    switch (SequenceStore::open(seq_, path)) {
+    heldFor_.clear();
+    uint64_t mark = 0;
+    const SequenceLoad got = fileMarkOf(path, mark) ? SequenceStore::open(seq_, path) : SequenceLoad::Unreadable;
+    mark_ = mark;
+    switch (got) {
     case SequenceLoad::Loaded:
         setCurrent(path);
         log(false, "loaded " + std::to_string(seq_.eventCount()) + " events from " + path);
@@ -161,7 +188,7 @@ void SongScenes::switchTo(const std::string& cardRoot, const std::string& path, 
         setCurrent("");
         return;
     case SequenceLoad::Absent:
-        adopt(cardRoot, path, hasSeqTrack);
+        if (!mark && cardAnswers(cardRoot)) adopt(cardRoot, path, hasSeqTrack);
         return;
     }
 }
@@ -179,7 +206,10 @@ void SongScenes::sweep(const std::string& cardRoot)
     }
     if (current_.empty()) return;
     if (reread_.exchange(false, std::memory_order_acquire)) {
-        switch (SequenceStore::open(seq_, current_)) {
+        uint64_t mark = 0;
+        const SequenceLoad got = fileMarkOf(current_, mark) ? SequenceStore::open(seq_, current_) : SequenceLoad::Unreadable;
+        mark_ = mark;
+        switch (got) {
         case SequenceLoad::Loaded: seq_.clearDirty(); return;
         /* The file is somebody else's newer one: what is up here is not saved
          * over it. Read as another song's is, until it reads. */
