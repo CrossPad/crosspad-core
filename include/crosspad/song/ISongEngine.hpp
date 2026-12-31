@@ -24,6 +24,27 @@ enum class BounceState : uint8_t {
     Failed,     ///< see BounceStatus::error
 };
 
+/// Why the last requestOpen() did not open its song.
+enum class SongOpenError : uint8_t {
+    None,
+    NotRead,        ///< the card or that song could not be read
+    OpenNotSaved,   ///< the open song's last edits are not on the card; the same request again, with nothing
+                    ///< edited since, goes on without them
+};
+
+/// Whether the open song's changes, its scenes' too, are on the card.
+enum class SongSaveState : uint8_t {
+    Saved,
+    Waiting,        ///< written when its turn comes: a moment after the last change, or when the song stops
+    Failing,        ///< the card did not take them: no card, a full one, an error. They are tried again
+    OtherSong,      ///< the card holds another song under this name -- another card, or a computer wrote it --
+                    ///< and it is left as it is. Written once this song is back; opening the name shows the card's
+    ScenesNotRead,  ///< its scenes cannot be read yet: none are up, and what is played may not be kept
+    ScenesWait,     ///< its own are on the card. Another song's are in memory only: this is not their card
+    LastScenesUp,   ///< the last song's scenes are still up, and played into: the card does not take them, and
+                    ///< no more songs' fit in memory
+};
+
 /// Where opening a project is.
 enum class SongOpState : uint8_t {
     Idle,       ///< nothing asked for yet
@@ -173,7 +194,16 @@ public:
     /// Open @p name, creating it when it does not exist. The open project is
     /// remembered across boots.
     virtual bool requestOpen(const std::string& name) = 0;
+    /// Ready again with the song that was open when the one asked for did not
+    /// open: openError() says so. Failed only with none open.
     virtual SongOpState openState() const = 0;
+    virtual SongOpenError openError() const { return SongOpenError::None; }
+    /// For a screen to say when what the player did is not on the card.
+    virtual SongSaveState saveState() const { return SongSaveState::Saved; }
+    /// SongScenes': how writing the scenes goes, for saveState().
+    virtual void setScenesSaveState(SongSaveState s) { (void)s; }
+    /// The song opened as @p generation (openGeneration()) was deleted.
+    virtual bool songDeleted(uint32_t generation) const { (void)generation; return false; }
     /// Open the element at @p ref (".elements/E%08X") as the song, creating its
     /// folder when missing. Not remembered as the project to open at boot: a
     /// restart inside an element opens the song it was reached from.
@@ -256,8 +286,8 @@ public:
     virtual bool usesPending() const { return false; }
     /// usesOf() for every element the last requestUses() found played.
     virtual ElementUses usesIndex() { return {}; }
-    /// The sequencer holds no scene edit its store has not written yet: the open
-    /// song's sequences.json is what its scenes are.
+    /// No scene edit waits to be written, of the open song or of one left while
+    /// the card did not take it: their sequences.json are what their scenes are.
     virtual bool scenesSaved() const { return true; }
     /// Copy each of @p forks to a new element of the library, under its title:
     /// its folder less its snapshot and what is made again from it as it is
@@ -279,7 +309,9 @@ public:
     /// Take the element @p ref off the card, its folder and all. An edit, with a
     /// fresh reading of who uses it: Failed while anything does, editReport()
     /// saying how many and naming them (a project by its name, an element by its
-    /// title), and for the element that is open. Refused while a song plays.
+    /// title), and for the element that is open. Failed once, naming it, when a
+    /// song cannot be read and so may use it: the same request again goes on.
+    /// Refused while a song plays.
     virtual bool requestDeleteElement(const std::string& ref) { (void)ref; return false; }
     /// What element block @p clip of @p track plays now against its element's
     /// current version at the song's tempo, as of the last relink pass -- the
@@ -363,7 +395,8 @@ public:
     /// the blocks it replaces go, and a block reaching into the range from
     /// before it is cut at @p fromBar. Blocks of that track left outside the
     /// range keep its volume and the clip is mixed relative to it; with none
-    /// left the track goes to unity. editState() says when it is done,
+    /// left the track goes to unity. Fails, and changes nothing, when a clip
+    /// in it cannot be read. editState() says when it is done,
     /// editProgress() how far it is.
     virtual bool requestMerge(uint32_t trackMask, uint32_t fromBar, uint32_t toBar)
     {
@@ -413,7 +446,8 @@ public:
     /// fader and pan, from bar one to the song's end -- audio tracks' clips,
     /// elements' bakes and seq tracks' freezes, the armed track's too. Fails,
     /// naming them in editReport(), while a seq track that plays something
-    /// has no current freeze. The song does not change. editState() says
+    /// has no current freeze, or when a clip cannot be read; a <name>.wav
+    /// already there stays then. The song does not change. editState() says
     /// when it is done, editProgress() how far, editReport() what it wrote.
     virtual bool requestExportWav() { return false; }
     /// The last export, one line each: where the Set is and how many clips

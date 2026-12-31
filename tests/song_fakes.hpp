@@ -25,6 +25,9 @@ public:
     bool requestClips() override { return true; }
     std::vector<crosspad::ClipInfo> clips() override { return {}; }
     uint32_t listGeneration() const override { return 0; }
+    uint32_t openGeneration() const override { return generation; }
+    void setScenesSaveState(crosspad::SongSaveState s) override { scenesSaving = s; }
+    bool songDeleted(uint32_t g) const override { return g && g == deleted; }
     bool bounceScene(uint8_t, uint8_t) override { return false; }
     crosspad::BounceStatus bounceStatus() override { return bounce; }
     void cancelBounce() override {}
@@ -46,6 +49,9 @@ public:
     crosspad::BounceStatus bounce;
     bool isPlaying = false;
     int commits = 0;
+    uint32_t generation = 0;
+    uint32_t deleted = 0;
+    crosspad::SongSaveState scenesSaving = crosspad::SongSaveState::Saved;
 
 private:
     crosspad::AudioSong song_;

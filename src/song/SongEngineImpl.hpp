@@ -72,6 +72,10 @@ constexpr uint32_t kPassedStrikeMs   = 120;
 /// A commit is saved once nothing has been committed for this long: a fader
 /// turned is dozens of commits, and each one a card write under playback.
 constexpr uint32_t kSaveDelayMs      = 400;
+/// A song the card would not take is tried again this much later, twice as long
+/// each time a card that is in refuses it.
+constexpr uint32_t kSaveRetryMs      = 5000;
+constexpr uint32_t kSaveRetryMostMs  = 60000;
 /// A playing track's read-ahead (ClipReader::setAhead()): four chunks of the
 /// card at a time, in whole sectors.
 constexpr uint32_t kAheadBytes       = 16384;
@@ -131,6 +135,9 @@ inline long readSome(int fd, void* dst, size_t n) { return fs().read(fd, dst, n)
 inline bool seek(int fd, uint32_t at) { return fs().seek(fd, at); }
 inline void close(int fd) { fs().close(fd); }
 inline bool exists(const std::string& p) { return fs().exists(p.c_str()); }
+/// There is no @p p. Not !exists(): a stat the card or the memory failed says
+/// nothing about the file, and a name taken for free is a file written over.
+inline bool missing(const std::string& p) { return fs().stat(p.c_str(), nullptr) == FsStat::Missing; }
 /// @p p is a file, not a folder, and holds @p atLeast bytes.
 inline bool isFile(const std::string& p, uint64_t atLeast = 0)
 {
@@ -153,10 +160,10 @@ inline bool fileInfo(const std::string& p, uint64_t& bytes, int64_t& modified)
 }
 inline bool rename(const std::string& from, const std::string& to) { return fs().rename(from.c_str(), to.c_str()); }
 inline bool makeDir(const std::string& p) { return fs().makeDir(p.c_str()); }
-/// @p each(name, isDir) for every entry of @p dir.
-template <typename F> void listDir(const std::string& dir, F each)
+/// @p each(name, isDir) for every entry of @p dir; false when it cannot be opened.
+template <typename F> bool listDir(const std::string& dir, F each)
 {
-    fs().forEach(dir, [&](const char* name, bool isDir) { each(std::string(name), isDir); });
+    return fs().forEach(dir, [&](const char* name, bool isDir) { each(std::string(name), isDir); });
 }
 /// @p dir and everything in it, @p yield() after each entry.
 template <typename Y> bool removeTree(const std::string& dir, Y yield)
@@ -264,6 +271,7 @@ struct ClipReader {
     uint32_t    frames = 0;
     uint16_t    channels = 2;
     uint32_t    cursor = UINT32_MAX;   // frame the file position is at
+    bool        readFailed = false;    // since open(): silence the card put in, not the file's end
     /* readVarispeed(): the last two frames of the file it read, by where they
      * are in it. A pass reads its next chunk on from them instead of seeking
      * back for the frame two chunks' interpolations share; a jump or another
@@ -294,6 +302,7 @@ struct ClipReader {
         cursor = UINT32_MAX;
         heldAt = UINT32_MAX;
         aheadLen = 0;
+        readFailed = false;
     }
 
     bool readAll(void* dst, size_t n) { return fsx::readSome(fd, dst, n) == (long)n; }
@@ -360,6 +369,7 @@ struct ClipReader {
                     cursor = frame;
                 }
                 const long r = fsx::readSome(fd, dst, want * fb);
+                readFailed = readFailed || r < 0;
                 got = r > 0 ? (uint32_t)r / fb : 0;
                 cursor = r > 0 && (uint32_t)r == got * fb ? cursor + got : UINT32_MAX;
             }
@@ -415,6 +425,7 @@ private:
                 aheadLen = 0;
                 if (!fsx::seek(fd, from)) break;
                 const long r = fsx::readSome(fd, ahead, aheadCap);
+                readFailed = readFailed || r < 0;
                 if (r <= 0) break;
                 aheadAt = from;
                 aheadLen = (uint32_t)r;
@@ -598,7 +609,10 @@ struct SongEngine::Impl {
     bool snapshotPending(const std::string& ref);
     bool usesPending() const { return (int32_t)(usesAsked_.load() - usesAnswered_.load()) > 0; }
     ElementUses usesIndex();
-    bool scenesSaved() const { return !seq_.dirty(); }
+    bool scenesSaved() const {
+        const SongSaveState s = scenesSaving_.load();
+        return !seq_.dirty() && (s == SongSaveState::Saved || s == SongSaveState::ScenesNotRead);
+    }
     bool requestCopyElements(const std::vector<ElementFork>& forks, const std::vector<std::string>& rewrites,
                              const std::map<std::string, std::string>& copied);
     std::map<std::string, std::string> elementsCopied();
@@ -619,6 +633,14 @@ struct SongEngine::Impl {
     }
     std::string contextWhy();
     SongOpState openState() const { return openState_.load(); }
+    SongOpenError openError() const { return openError_.load(); }
+    SongSaveState saveState() const {
+        for (const SongSaveState s : {songSaving_.load(), scenesSaving_.load()})
+            if (s != SongSaveState::Saved) return s;
+        return savedGen_.load() != changeGen_.load() || seq_.dirty() ? SongSaveState::Waiting : SongSaveState::Saved;
+    }
+    void setScenesSaveState(SongSaveState s) { scenesSaving_.store(s); }
+    bool songDeleted(uint32_t generation) const { return generation && generation == deletedGen_.load(); }
     bool requestRename(const std::string& name);
     bool requestDelete();
     bool requestTempo(float bpm);
@@ -801,10 +823,11 @@ private:
     void doListProjects();
     void doListClips();
     void doListElements();
-    void doListUses();
+    std::string doListUses(bool& listed);
     /// @p remember: @p name is the project to open at the next boot (an
     /// element is not).
     SongOpState doOpen(const std::string& name, bool remember = true);
+    SongOpState openSong(const std::string& name, bool remember = true);
     bool askToOpen(const std::string& name, bool remember);
     SongOpState doBakeElement();
     SongOpState doElementFromRegion();
@@ -969,7 +992,13 @@ private:
     SongOpState doExport();
     SongOpState doExportWav();
     SongOpState doImport();
-    void doSave();
+    bool doSave();
+    /// song_ changed: written once nothing has for kSaveDelayMs. Any thread.
+    void saveSoon() {
+        changeGen_.fetch_add(1);
+        saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
+        saveReq_.store(true);
+    }
     /// The sequencer's scenes, as SeqFreezeKey.hpp asks for them.
     SceneLookup scenes() const;
     /// song_end_bars(), seq_freeze_range() and seq_freeze_key() over the sequencer's scenes.
@@ -1058,6 +1087,7 @@ private:
     /// @p step (Segment::step): readWhole() at 0, else varispeed through vsrc_.
     /// Worker only.
     bool readAt(ClipReader& r, uint32_t clipFrame, uint64_t step, int16_t* dst, uint32_t n);
+    bool readForMix(ClipReader& r, const Segment& sg, uint32_t from, uint32_t n);
     bool stretchReady(const std::string& path) const;
     struct StretchJob { std::string src, dst; uint32_t offset = 0, frames = 0, outFrames = 0; bool repitch = false; };
     uint32_t nextStretch(StretchJob* job);
@@ -1094,6 +1124,16 @@ private:
     bool        openRemember_ = true;             // under songMutex_, with openName_
     std::atomic<bool> openReq_{false}, saveReq_{false}, playReq_{false};
     std::atomic<int64_t> saveAtUs_{0};            // a committed song is saved from then on
+    std::atomic<uint32_t> changeGen_{0};          // moves with every change of song_ that is to be saved
+    std::atomic<uint32_t> savedGen_{0};           // changeGen_ of what the card has
+    std::atomic<SongSaveState> songSaving_{SongSaveState::Saved};     // worker: how the last save of song_ went
+    std::atomic<SongSaveState> scenesSaving_{SongSaveState::Saved};   // SongScenes': setScenesSaveState()
+    uint32_t saveRetryMs_ = kSaveRetryMs;         // worker
+    OwnFile ownSong_;                             // worker: what song_'s file may hold
+    std::string refusedFor_;                      // worker: the song not opened because song_ could not be saved,
+    uint32_t refusedGen_ = 0;                     // and changeGen_ then
+    std::string deleteUnread_;                    // worker: the element not deleted, and the song that could not be read
+    std::atomic<SongOpenError> openError_{SongOpenError::None};
     std::atomic<SongOpState> openState_{SongOpState::Idle};
     std::atomic<uint32_t> playFrom_{0};
     std::atomic<SyncTake> playTake_{SyncTake::None};
@@ -1241,6 +1281,7 @@ private:
     std::atomic<uint8_t>  listReq_{0};
     std::atomic<uint32_t> listGen_{0};
     std::atomic<uint32_t> openGen_{0};    ///< openGeneration(): a song read in by doOpen()
+    std::atomic<uint32_t> deletedGen_{0}; ///< the openGen_ of the song deleted last
     std::vector<std::string> projects_;
     std::vector<ClipInfo>    clips_;
     std::vector<ElementInfo> elements_;

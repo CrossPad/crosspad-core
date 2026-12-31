@@ -37,6 +37,14 @@ constexpr uint32_t kSoundsPolls = 1200;
 /// platform's store writes them every half second or so (SongScenes::sweep()).
 constexpr uint32_t kScenesPolls = 60;
 constexpr char kOtherSong[] = "another song was opened meanwhile";
+constexpr char kNotSaved[] = "the last edits are not on the card; once more goes on without them";
+
+/// How the open asked for ended: Failed also when the engine stayed on the song it had.
+SongOpState openEnded(const ISongEngine& se)
+{
+    const SongOpState st = se.openState();
+    return st == SongOpState::Ready && se.openError() != SongOpenError::None ? SongOpState::Failed : st;
+}
 constexpr char kCalledOff[] = "the leave was called off: nothing changed";
 
 ISongEngine* songEngine() { return getPlatformServices().songEngine; }
@@ -723,10 +731,11 @@ ElementNav::Result ElementNav::openChild()
 ElementNav::Result ElementNav::opened()
 {
     ISongEngine* se = songEngine();
-    switch (se->openState()) {
+    switch (openEnded(*se)) {
         case SongOpState::Busy:  return {};
         case SongOpState::Ready: break;
-        default:                 return fail("the element could not be opened");
+        default:                 return fail(se->openError() == SongOpenError::OpenNotSaved ? kNotSaved
+                                                                                    : "the element could not be opened");
     }
     /* From here the engine is on the element: the breadcrumb says so, whatever
      * becomes of the tempo. */
@@ -1181,10 +1190,11 @@ ElementNav::Result ElementNav::reopening()
         asked_ = true;
         return {};
     }
-    switch (se->openState()) {
+    switch (openEnded(*se)) {
         case SongOpState::Busy:  return {};
         case SongOpState::Ready: break;
-        default:                 return fail("the song above could not be opened");
+        default:                 return fail(se->openError() == SongOpenError::OpenNotSaved ? kNotSaved
+                                                                                    : "the song above could not be opened");
     }
     if (!copying_) return linked();
     phase_ = Phase::Copying;
@@ -1440,10 +1450,11 @@ ElementNav::Result ElementNav::draftUp()
         asked_ = true;
         return {};
     }
-    switch (se->openState()) {
+    switch (openEnded(*se)) {
         case SongOpState::Busy:  return {};
         case SongOpState::Ready: break;
-        default:                 return fail("the song above could not be opened");
+        default:                 return fail(se->openError() == SongOpenError::OpenNotSaved ? kNotSaved
+                                                                                    : "the song above could not be opened");
     }
     if (!onLevel(path_[parent].open)) return fail(kOtherSong);
     path_.pop_back();

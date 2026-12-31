@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "crosspad/platform/OwnFile.hpp"
 #include "crosspad/sampletools/RecInput.hpp"
 
 #include <cstdint>
@@ -441,7 +442,8 @@ public:
     /// Written beside song.json and swapped in, the old file kept as .bak
     /// until the new one is in place; load() falls back to either, so a cut
     /// at any point costs at most the edit being saved.
-    bool save() const;
+    /// With @p own, only over a song.json that is the writer's.
+    bool save(OwnFile* own = nullptr) const;
 
     std::string clipPath(const std::string& file) const { return dir + "/" + clipsDir() + "/" + file; }
 

@@ -45,7 +45,13 @@ SongOpState LiveSongEngine::openState() const
     if (!on()) return in_.openState();
     const auto there = (SongOpState)b_.song().openState;
     if (there != SongOpState::Ready || missing_.load()) return there;
+    if (in_.openError() != SongOpenError::None) return SongOpState::Failed;   // still on the song before
     return in_.openState();
+}
+
+SongOpenError LiveSongEngine::openError() const
+{
+    return on() ? SongOpenError::None : in_.openError();
 }
 
 SongOpState LiveSongEngine::editState() const

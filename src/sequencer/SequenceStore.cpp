@@ -1,30 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "crosspad/sequencer/SequenceStore.hpp"
 #include "crosspad/platform/IFileSystem.hpp"
-#include "../util/JsonStdio.hpp"
+#include "../util/JsonFile.hpp"
 
 #include <ArduinoJson.h>
 
 #include <cstdio>
+#include <new>
 
 namespace crosspad {
 
-bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
-{
-    /* Write beside the real file and rename over it. A card pulled or a board
-     * reset halfway through then costs the *new* take, never the one already
-     * on the card -- an SD write is not atomic and this file is the only copy
-     * of every groove on the board.
-     *
-     * The caller is expected not to save while recording; a hit landing during
-     * the build below can still reach the file as a stale velocity, which the
-     * next save corrects. That is deliberate: locking the pattern for the
-     * length of a card write would stall the beat, and a wrong velocity in one
-     * event is a far smaller price. */
-    const std::string tmp = path + ".tmp";
+namespace {
 
-    JsonDocument doc;
-    doc["version"] = kVersion;
+/* The caller is expected not to save while recording; a hit landing during
+ * the build below can still reach the file as a stale velocity, which the
+ * next save corrects. That is deliberate: locking the pattern for the
+ * length of a card write would stall the beat, and a wrong velocity in one
+ * event is a far smaller price. */
+void build(JsonDocument& doc, const PatternSequencer& seq)
+{
+    doc["version"] = SequenceStore::kVersion;
     doc["ppq"]     = (int)PatternSequencer::kPpq;
     doc["bpm"]     = seq.getClickBpm();
     doc["active"]  = seq.activeScene();
@@ -76,26 +71,41 @@ bool SequenceStore::save(const PatternSequencer& seq, const std::string& path)
         pair.add(scene);
         pair.add(reps);
     }
-
-    FILE* file = std::fopen(tmp.c_str(), "w");
-    if (!file) return false;
-    JsonFileWriter out{file};
-    serializeJson(doc, out);
-    if (!closeWritten(file)) { std::remove(tmp.c_str()); return false; }
-
-    /* rename() will not replace a file on FatFs, so the old one steps aside
-     * first -- as .bak, not removed, so there is never a moment with neither. */
-    const std::string bak = path + ".bak";
-    std::remove(bak.c_str());
-    const bool hadOld = std::rename(path.c_str(), bak.c_str()) == 0;
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-        if (hadOld) std::rename(bak.c_str(), path.c_str());
-        std::remove(tmp.c_str());
-        return false;
-    }
-    std::remove(bak.c_str());
-    return true;
 }
+
+void apply(PatternSequencer& seq, const JsonDocument& doc);
+
+} // namespace
+
+bool SequenceStore::save(const PatternSequencer& seq, const std::string& path, OwnFile* own)
+{
+    /* Written beside the real file and renamed over it. A card pulled or a board
+     * reset halfway through then costs the *new* take, never the one already
+     * on the card -- an SD write is not atomic and this file is the only copy
+     * of every groove on the board. */
+    JsonDocument doc;
+    build(doc, seq);
+    return writeJsonFile(doc, path, own);
+}
+
+struct PackedScenes { JsonDocument doc; };
+
+std::shared_ptr<const PackedScenes> SequenceStore::pack(const PatternSequencer& seq)
+{
+    std::shared_ptr<PackedScenes> out(new (std::nothrow) PackedScenes);
+    if (!out) return out;
+    build(out->doc, seq);
+    if (out->doc.overflowed()) return nullptr;
+    out->doc.shrinkToFit();
+    return out;
+}
+
+bool SequenceStore::savePacked(const PackedScenes& scenes, const std::string& path, OwnFile* own)
+{
+    return writeJsonFile(scenes.doc, path, own);
+}
+
+void SequenceStore::openPacked(PatternSequencer& seq, const PackedScenes& scenes) { apply(seq, scenes.doc); }
 
 bool SequenceStore::load(PatternSequencer& seq, const std::string& path)
 {
@@ -115,21 +125,30 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
              * the board, every FAT handle taken at boot -- is still somebody's
              * grooves, and must not read as "no scenes". */
             if (getFileSystem().stat(p.c_str(), nullptr) == FsStat::Missing) continue;
-            any = true;
-            continue;
+            /* What a cut save left beside it is older or half of it: not shown
+             * for it, to be saved over it. */
+            return SequenceLoad::Unreadable;
         }
         any = true;
         doc.clear();
         JsonFileReader in(file);
         const DeserializationError err = deserializeJson(doc, in);
         std::fclose(file);
+        if (err == DeserializationError::NoMemory) return SequenceLoad::Unreadable;
         if (err) continue;
         if (doc["version"].as<int>() > kVersion) return SequenceLoad::Unreadable;
         found = true;
         break;
     }
     if (!found) return any ? SequenceLoad::Unreadable : SequenceLoad::Absent;
+    apply(seq, doc);
+    return SequenceLoad::Loaded;
+}
 
+namespace {
+
+void apply(PatternSequencer& seq, const JsonDocument& doc)
+{
     /* Tempo first: every tick-to-sample conversion below reads it, and so does
      * the trim inside setSceneBars. */
     const float bpm = doc["bpm"] | 0.0f;
@@ -191,7 +210,8 @@ SequenceLoad SequenceStore::open(PatternSequencer& seq, const std::string& path)
     seq.selectScene(doc["active"] | 0);
     /* Freshly loaded is exactly what the card holds. */
     seq.clearDirty();
-    return SequenceLoad::Loaded;
 }
+
+} // namespace
 
 } // namespace crosspad

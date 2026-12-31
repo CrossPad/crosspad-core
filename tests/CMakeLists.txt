@@ -59,6 +59,14 @@ if(NOT MSVC)
     target_compile_options(crosspad_core_tests PRIVATE -Wno-deprecated-declarations)
 endif()
 
+# test_SaveSteps.cpp stands between the code and stdio, to fail a save at each of
+# its steps. GNU ld and lld can do that; elsewhere those cases are left out.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(crosspad_core_tests PRIVATE CROSSPAD_WRAP_STDIO=1)
+    target_link_options(crosspad_core_tests PRIVATE
+        "LINKER:--wrap=fopen,--wrap=fclose,--wrap=rename,--wrap=remove")
+endif()
+
 include(CTest)
 include(Catch)
 catch_discover_tests(crosspad_core_tests)

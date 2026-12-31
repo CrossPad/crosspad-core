@@ -239,14 +239,16 @@ bool writeKit(IKitConvertHost& host, const char* fsPath, const KitInfo& kit) {
     if (!withSuffix(tmp, fsPath, ".tmp")) return false;
     FILE* f = std::fopen(tmp, "w");
     if (!f) return false;
+    bool whole = false;
     {
         JsonDocument doc(host.jsonAllocator() ? host.jsonAllocator()
                                               : ArduinoJson::detail::DefaultAllocator::instance());
         kit_serialize(kit, doc);
+        whole = !doc.overflowed();   // out of memory it is missing pads without a word
         JsonFileWriter out{f};
-        serializeJson(doc, out);
+        if (whole) serializeJson(doc, out);
     }
-    if (!closeWritten(f)) { std::remove(tmp); return false; }
+    if (!closeWritten(f) || !whole) { std::remove(tmp); return false; }
     return replaceFile(tmp, fsPath);
 }
 

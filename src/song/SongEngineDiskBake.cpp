@@ -448,8 +448,7 @@ void SongEngine::Impl::linkBlocks(const std::string& dir,
     if (seen) elementSig_ = elementSignature(song_);   // its own link asks for no pass
     rebuild();
     /* Written once the song stops, when it plays: see the worker loop. */
-    saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-    saveReq_.store(true);
+    saveSoon();
 }
 
 void SongEngine::Impl::linkOnCard(const std::string& dir,
@@ -1091,8 +1090,7 @@ void SongEngine::Impl::writeNewestBake(const std::string& ref, const std::string
         if (opened_ && song_.name == ref) {
             if (song_.newestBake != file) {
                 song_.newestBake = file;
-                saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-                saveReq_.store(true);
+                saveSoon();
             }
             return;
         }
@@ -1115,8 +1113,7 @@ void SongEngine::Impl::ownBake(const std::string& file) {
         std::lock_guard<std::recursive_mutex> l(songMutex_);
         if (opened_ && song_.inElementLibrary() && song_.newestBake != file) {
             song_.newestBake = file;
-            saveAtUs_.store(p.nowUs() + (int64_t)kSaveDelayMs * 1000);
-            saveReq_.store(true);
+            saveSoon();
         }
     }
     bumpUse(file);

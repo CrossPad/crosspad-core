@@ -199,8 +199,7 @@ void SongEngine::Impl::worker() {
             /* A project asked for by name is the one open: opening the
              * last one afterwards would read it back over unsaved edits. */
             lastTried_ = true;
-            if (saveReq_.exchange(false)) doSave();   // the edits waiting go to the song they were made in
-            openState_.store(doOpen(name, remember));
+            openState_.store(openSong(name, remember));
             continue;
         }
         if (const uint8_t edit = editReq_.exchange(0)) {
@@ -231,7 +230,8 @@ void SongEngine::Impl::worker() {
             if (lists & kListClips)    doListClips();
             if (lists & kListElements) doListElements();
             if (lists & kListUses) {
-                doListUses();
+                bool listed = false;
+                doListUses(listed);
                 usesAnswered_.store(asked);
             }
             listGen_.fetch_add(1);
@@ -319,6 +319,10 @@ bool SongEngine::requestProjects() { return impl_->requestProjects(); }
 std::vector<std::string> SongEngine::projects() { return impl_->projects(); }
 bool SongEngine::requestOpen(const std::string& name) { return impl_->requestOpen(name); }
 SongOpState SongEngine::openState() const { return impl_->openState(); }
+SongOpenError SongEngine::openError() const { return impl_->openError(); }
+SongSaveState SongEngine::saveState() const { return impl_->saveState(); }
+void SongEngine::setScenesSaveState(SongSaveState s) { impl_->setScenesSaveState(s); }
+bool SongEngine::songDeleted(uint32_t generation) const { return impl_->songDeleted(generation); }
 AudioSong& SongEngine::song() { return impl_->song(); }
 std::recursive_mutex& SongEngine::songMutex() { return impl_->songMutex(); }
 void SongEngine::commit() { impl_->commit(); }

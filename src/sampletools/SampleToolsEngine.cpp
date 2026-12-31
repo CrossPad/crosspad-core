@@ -110,6 +110,8 @@ long readSome(int fd, void* dst, size_t n) { return fs().read(fd, dst, n); }
 bool seek(int fd, uint32_t at) { return fs().seek(fd, at); }
 void close(int fd) { fs().close(fd); }
 bool exists(const std::string& p) { return fs().exists(p.c_str()); }
+/// There is no @p p. Not !exists(): a stat that failed says nothing about the file.
+bool missing(const std::string& p) { return fs().stat(p.c_str(), nullptr) == FsStat::Missing; }
 bool makeDir(const std::string& p) { return fs().makeDir(p.c_str()); }
 /// @p p and every folder above it that is not there yet, as `mkdir -p`: a
 /// file written into a new folder two deep failed with "cannot make".
@@ -153,7 +155,7 @@ std::string next_free(const std::string& dir, const char* stem)
         char tail[24];
         std::snprintf(tail, sizeof(tail), "_%03d.wav", n);
         std::string path = dir + "/" + stem + tail;
-        if (!fsx::exists(path)) return path;
+        if (fsx::missing(path)) return path;
     }
     return std::string();
 }
@@ -803,6 +805,8 @@ struct SampleToolsEngine::Impl {
             tap(captureTapCtx_, b, n);
         }
         if (!recArmed_.load(std::memory_order_acquire)) return;
+        /* Nothing goes in after a gap: what the ring holds is the take up to it. */
+        if (recOverflow_.load(std::memory_order_relaxed)) return;
         if (rRing_.push(b, n) < n) recOverflow_.store(true, std::memory_order_relaxed);
         recFrames_.fetch_add(n, std::memory_order_relaxed);
     }
@@ -1073,8 +1077,19 @@ struct SampleToolsEngine::Impl {
         if (!syncError && syncTake_ && !frames) syncError = "stopped before the song started";
         if (syncError || overflow || overflowWrite_ || !closed) {
             overflowWrite_ = false;
-            fsx::remove(file);
-            failTake(syncError ? syncError : (overflow ? "card too slow, audio lost" : "card write failed"));
+            std::string why = syncError ? syncError : overflow ? "card too slow" : "card write failed";
+            /* What was played cannot be played again: up to the gap it is a
+             * whole WAV, and stays. */
+            if (syncError || !closed || !frames) {
+                fsx::remove(file);
+                if (overflow && !syncError) why += ", audio lost";
+            } else {
+                const unsigned s = (unsigned)(frames / sampleRate_);
+                char kept[24];
+                std::snprintf(kept, sizeof(kept), ", kept %u:%02u", s / 60, s % 60);
+                why += kept;
+            }
+            failTake(why.c_str());
             return;
         }
         endSync();
@@ -1767,7 +1782,7 @@ struct SampleToolsEngine::Impl {
         const std::string kitsDir = p.cardRoot() + folder;
         const std::string dir = kitsDir + "/" + kit.name;
         if (!p.storageReady()) { finish(false, "no card"); return; }
-        if (fsx::exists(dir)) { finish(false, "a kit called " + kit.name + " is already on the card"); return; }
+        if (!fsx::missing(dir)) { finish(false, "a kit called " + kit.name + " is already on the card"); return; }
         ClipReader r;
         if (!r.open(kit.source, p.storageReady())) { finish(false, "cannot read " + base_of(kit.source)); return; }
         uint32_t end = kit.end && kit.end <= r.frames ? kit.end : r.frames;
