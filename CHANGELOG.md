@@ -6,6 +6,15 @@ carries the same number) and consumers gate on it with
 `crosspad/RequireVersion.hpp`. This file starts at 1.45.0; earlier releases
 are described in their `chore: X.Y.Z` commits.
 
+## 2.69.1 — 2027-01-02
+
+### Fixed
+
+- A take starts at once, also in a folder with a hundred of them: the next free
+  name comes from one read of the folder, not from a walk of it for every name
+  tried. The first half second was lost to that.
+- A take ends at the request to stop, not when the worker gets to it.
+
 ## 2.69.0 — 2026-12-30
 
 ### Added
