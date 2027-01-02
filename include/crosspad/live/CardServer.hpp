@@ -11,7 +11,7 @@
  * the port calls next() for as long as it has room. written() and removed()
  * come from wherever a file is closed.
  *
- * Its memory, about 50 kB (PSRAM where there is one), is there only between
+ * Its memory, about 62 kB (PSRAM where there is one), is there only between
  * start() and stop().
  */
 
