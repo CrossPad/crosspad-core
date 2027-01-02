@@ -607,6 +607,56 @@ TEST_CASE("SampleToolsEngine records the pads bus, clipped to int16", "[sampleto
     CHECK(pcm.front() == 32767);
 }
 
+namespace {
+/// The real file system, each question to it as slow as a folder full of takes makes it.
+struct SlowFileSystem final : IFileSystem {
+    IFileSystem& in;
+    std::atomic<int> stats{0};
+    explicit SlowFileSystem(IFileSystem& fs) : in(fs) {}
+    void crawl() { std::this_thread::sleep_for(std::chrono::milliseconds(60)); }
+    bool list(const char* d, EntryFn each, void* ctx) override { crawl(); return in.list(d, each, ctx); }
+    FsStat stat(const char* p, FileStat* o) override { ++stats; crawl(); return in.stat(p, o); }
+    bool makeDir(const char* p) override { crawl(); return in.makeDir(p); }
+    bool remove(const char* p) override { return in.remove(p); }
+    bool removeDir(const char* p) override { return in.removeDir(p); }
+    bool rename(const char* a, const char* b) override { return in.rename(a, b); }
+    int openRead(const char* p) override { return in.openRead(p); }
+    long read(int fd, void* d, size_t n) override { return in.read(fd, d, n); }
+    bool seek(int fd, uint32_t o) override { return in.seek(fd, o); }
+    void close(int fd) override { in.close(fd); }
+};
+} // namespace
+
+TEST_CASE("SampleToolsEngine hears a take from its start, however slow the card", "[sampletools][fs]") {
+    Rig r;
+    fs::create_directories(r.recDir());
+    for (int i = 1; i <= 120; ++i) {
+        char name[32];
+        std::snprintf(name, sizeof name, "rec_%03d.wav", i);
+        touch(r.recDir() / name);
+    }
+    touch(r.recDir() / "rec_119_CLEAN.wav");
+    SlowFileSystem slow(getFileSystem());
+    test::UseFileSystem use(slow);
+    REQUIRE(r.tools->selectInput(RecInput::Line));
+    for (int take = 0; take < 2; ++take) {
+        slow.stats = 0;
+        REQUIRE(r.tools->startRecording());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(r.tools->recStatus().file.empty());         // the card is still being asked
+        std::vector<int16_t> line(kBlock * 2, 1234);
+        for (int b = 0; b < 10; ++b) r.tools->rtInput(1, line.data(), kBlock);
+        r.tools->stopRecording();
+        for (int b = 0; b < 10; ++b) r.tools->rtInput(1, line.data(), kBlock);   // after the stop: not in it
+        REQUIRE(waitFor([&] { return !r.tools->recStatus().recording; }));
+        const RecStatus st = r.tools->recStatus();
+        CHECK(st.error.empty());
+        CHECK(st.frames == 10 * kBlock);
+        CHECK(st.file == (r.recDir() / (take ? "rec_122.wav" : "rec_121.wav")).string());
+        CHECK(slow.stats.load() <= 4);
+    }
+}
+
 TEST_CASE("SampleToolsEngine leaves no file for a take that got nothing", "[sampletools]") {
     Rig r;
     REQUIRE(r.tools->selectInput(RecInput::Line));
@@ -618,6 +668,7 @@ TEST_CASE("SampleToolsEngine leaves no file for a take that got nothing", "[samp
     const RecStatus st = r.tools->recStatus();
     CHECK(st.error.empty());
     CHECK(st.frames == 0);
+    CHECK(st.file.empty());                         // nothing to open
     CHECK_FALSE(fs::exists(file));
 }
 
