@@ -143,16 +143,23 @@ bool valid_name(const std::string& n)
     return n.find_first_of("/\\:*?\"<>|") == std::string::npos;
 }
 
+constexpr int kMaxNumbered = 1000;
+
+/// "<dir>/<stem>_NNN.wav". Built as a string: a fixed buffer cut a long
+/// folder's path short, and the cut name was never free -- "no free name" on
+/// any take there.
+std::string numbered(const std::string& dir, const char* stem, int n)
+{
+    char tail[24];
+    std::snprintf(tail, sizeof(tail), "_%03d.wav", n);
+    return dir + "/" + stem + tail;
+}
+
 /// The first free "<dir>/<stem>_NNN.wav".
 std::string next_free(const std::string& dir, const char* stem)
 {
-    constexpr int kMaxNumbered = 1000;
-    /* Built as a string: a fixed buffer cut a long folder's path short, and
-     * the cut name was never free -- "no free name" on any take there. */
     for (int n = 1; n < kMaxNumbered; ++n) {
-        char tail[24];
-        std::snprintf(tail, sizeof(tail), "_%03d.wav", n);
-        std::string path = dir + "/" + stem + tail;
+        std::string path = numbered(dir, stem, n);
         if (!fsx::exists(path)) return path;
     }
     return std::string();
@@ -802,7 +809,8 @@ struct SampleToolsEngine::Impl {
         if (CaptureTap tap = captureTap_.load(std::memory_order_relaxed)) {
             tap(captureTapCtx_, b, n);
         }
-        if (!recArmed_.load(std::memory_order_acquire)) return;
+        /* Up to the request to stop, not to when the worker gets to it. */
+        if (!recArmed_.load(std::memory_order_acquire) || recStopReq_.load(std::memory_order_relaxed)) return;
         if (rRing_.push(b, n) < n) recOverflow_.store(true, std::memory_order_relaxed);
         recFrames_.fetch_add(n, std::memory_order_relaxed);
     }
@@ -892,14 +900,30 @@ struct SampleToolsEngine::Impl {
         rec_.error = why;
     }
 
+    /// The next take's path, "" with none free. The folder is read once: a
+    /// name tried after the other is a walk of the folder each, and with a
+    /// hundred takes in it that was the first half second of a take, lost.
+    std::string takeName() {
+        const std::string dir = recDir();
+        if (!recNumber_) {
+            fsx::fs().forEach(dir, [&](const char* name, bool) {
+                int n = 0, end = 0;
+                if (std::sscanf(name, "rec_%3d%n", &n, &end) == 1 && end == 7 && n > recNumber_) recNumber_ = n;
+            });
+            if (!recNumber_) recNumber_ = 1;
+        }
+        for (; recNumber_ < kMaxNumbered; ++recNumber_) {
+            std::string path = numbered(dir, "rec", recNumber_);
+            if (!fsx::exists(path)) return path;
+        }
+        return next_free(dir, "rec");      // past the last number: the gaps
+    }
+
     void beginTake() {
         /* One writer: a take a reclaim cut is closed before another opens
          * (takeOpen() refuses the request; this is the second line). */
         if (rBorrowed_.load() || takeCut_.load()) drainTake(true);
-        if (!p.storageReady() || !makeRecDir()) { failTake("no card"); return; }
-        const std::string path = next_free(recDir(), "rec");
-        if (path.empty()) { failTake("no free name"); return; }
-        if (!writer_.open(path.c_str(), sampleRate_, 2)) { failTake("card write failed"); return; }
+        if (!p.storageReady()) { failTake("no card"); return; }
         /* Lent memory first: with a kit loaded the general heap keeps too
          * little above the UI's reserve for any ring. A reclaim (another kit)
          * then ends the take through reclaimLentRing(). */
@@ -909,19 +933,32 @@ struct SampleToolsEngine::Impl {
             rBorrowed_.store(ok && rRing_.borrowed());
             ringLeave();
         }
-        if (!ok) {
-            writer_.close();
-            fsx::remove(path);
-            failTake("not enough memory");
+        if (!ok) { failTake("not enough memory"); return; }
+        recFrames_.store(0);
+        recOverflow_.store(false);
+        syncTake_ = recWithSong_;
+        /* It listens from here, before the card is asked for anything: the
+         * ring holds what comes in while the file is made. A take with the
+         * song waits for the song, below. */
+        if (!syncTake_) recArmed_.store(true, std::memory_order_release);
+        const char* why = nullptr;
+        std::string path;
+        if (!makeRecDir()) why = "no card";
+        else if ((path = takeName()).empty()) why = "no free name";
+        else if (!writer_.open(path.c_str(), sampleRate_, 2)) why = "card write failed";
+        if (why) {
+            recArmed_.store(false, std::memory_order_release);
+            p.sleepMs(kRtLeaveMs);    // the render may be inside take()
+            releaseTakeRing();
+            takeCut_.store(false);
+            syncTake_ = false;        // the song was not started
+            failTake(why);
             return;
         }
         {
             std::lock_guard<std::mutex> l(statusMutex_);
             rec_.file = path;
         }
-        recFrames_.store(0);
-        recOverflow_.store(false);
-        syncTake_ = recWithSong_;
         dropped_ = 0;
         skip_.store(syncTake_ ? UINT32_MAX : 0);
         ISongEngine* se = getPlatformServices().songEngine;
@@ -1044,11 +1081,12 @@ struct SampleToolsEngine::Impl {
     /// Ring to card. @p finishing: the take is over, write what is left.
     void drainTake(bool finishing) {
         const uint32_t maxFrames = kMaxTakeSeconds * sampleRate_;
-        bool stop = recStopReq_.exchange(false) || finishing || recFrames_.load() >= maxFrames;
+        bool stop = recStopReq_.load() || finishing || recFrames_.load() >= maxFrames;
         const bool overflow = recOverflow_.load();
         const char* syncError = syncTake_ ? leadIn(stop || overflow) : nullptr;
         if (stop || overflow || syncError) {
             recArmed_.store(false, std::memory_order_release);
+            recStopReq_.store(false);
             p.sleepMs(kRtLeaveMs);    // the render may be inside take()
         }
         /* With the song, nothing is written before frame 0. */
@@ -1085,6 +1123,7 @@ struct SampleToolsEngine::Impl {
         std::lock_guard<std::mutex> l(statusMutex_);
         rec_.recording = false;
         rec_.frames = frames;
+        if (!frames) rec_.file.clear();
     }
 
     // ── Preview ───────────────────────────────────────────────────────────
@@ -1862,6 +1901,7 @@ struct SampleToolsEngine::Impl {
     FrameRing             rRing_;
     WavWriter             writer_;                            // worker
     RecStatus             rec_;
+    int                   recNumber_ = 0;                     // of the last take; 0: the folder not read yet
     std::mutex            statusMutex_;
     std::vector<int16_t>  capture_;                           // render: the pads bus as int16
     std::vector<int16_t>  held_;                              // render: MicLine, the mics until the line-in comes
